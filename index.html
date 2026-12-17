@@ -405,14 +405,14 @@
 <a class="toc-h3" href="#1-2-三组同口径核心评测对照-7-2b-原生-pi-1-5-0-沙盒">1.2 三组同口径核心评测对照（7.2B，原生 Pi 1.5.0 沙盒）</a>
 <a class="toc-h2" href="#2-rwkv-7-agent-peft-范式演进全景">2. RWKV-7 Agent PEFT 范式演进全景</a>
 <a class="toc-h3" href="#历代关键-peft-里程碑与硬指标演进">历代关键 PEFT 里程碑与硬指标演进</a>
-<a class="toc-h2" href="#3-哪些方式被实证明显更好-五大维度最佳实践">3. 哪些方式被实证明显更好？（五大维度最佳实践）</a>
+<a class="toc-h2" href="#3-在-agent-场景下哪些方式被实证明显更好-五大维度最佳实践">3. 在 Agent 场景下哪些方式被实证明显更好？（五大维度最佳实践）</a>
 <a class="toc-h3" href="#3-1-训练方法与参数化选型">3.1 训练方法与参数化选型</a>
 <a class="toc-h3" href="#3-2-课程设计-两段解耦与长度-规模配比">3.2 课程设计：两段解耦与长度/规模配比</a>
 <a class="toc-h3" href="#3-3-协议设计与-rwkv-架构专属铁律">3.3 协议设计与 RWKV 架构专属铁律</a>
 <a class="toc-h3" href="#3-4-数据构建-筛选与硬质检闸门">3.4 数据构建、筛选与硬质检闸门</a>
 <a class="toc-h3" href="#3-5-分布式训练工程-硬件调优与超参配方">3.5 分布式训练工程、硬件调优与超参配方</a>
-<a class="toc-h2" href="#4-已证伪做法与避坑红线总表">4. 已证伪做法与避坑红线总表</a>
-<a class="toc-h2" href="#5-当前标准-nora-的深水区问题与下一阶段-peft-计划">5. 当前标准 NoRA 的深水区问题与下一阶段 PEFT 计划</a>
+<a class="toc-h2" href="#4-agent-监督微调已证伪做法与避坑红线总表">4. Agent 监督微调已证伪做法与避坑红线总表</a>
+<a class="toc-h2" href="#5-标准-nora-在-agent-场景下的深水区问题与下一阶段-peft-计划">5. 标准 NoRA 在 Agent 场景下的深水区问题与下一阶段 PEFT 计划</a>
 <a class="toc-h3" href="#5-1-白盒诊断定位的三大-nora-瓶颈">5.1 白盒诊断定位的三大 NoRA 瓶颈</a>
 <a class="toc-h3" href="#5-2-我们接下来的三项深度-peft-研究与工程落地计划">5.2 我们接下来的三项深度 PEFT 研究与工程落地计划</a>
 <a class="toc-h2" href="#6-标准-peft-监督微调推荐配方与开训前-8-项硬门禁">6. 标准 PEFT 监督微调推荐配方与开训前 8 项硬门禁</a>
@@ -425,7 +425,7 @@
     <main class="article">
       <div class="hero">
         <h1>RWKV-7 Agent 监督微调与 PEFT 工程实践总结</h1>
-        <div class="hero-meta"><strong>整理日期</strong>：2026-12-17<br><strong>主题范围</strong>：本文系统总结 RWKV-7 系列模型（<code>1.5B / 2.9B / 7.2B / 13.3B</code>，上下文从 <code>16K</code> 演进至 <code>64K</code>）在 Agent 场景下的 <strong>PEFT 监督微调实践</strong>（涵盖窄任务 State-Tuning、两段解耦 NoRA 微调、协议与数据工程、分布式训练优化），并重点剖析当前标准 NoRA 在长轨迹 Agent 中暴露的瓶颈与下一阶段 <strong>RWKV 原生记忆控制参数联合 PEFT</strong> 的研究方向。</div>
+        <div class="hero-meta"><strong>整理日期</strong>：2026-12-17<br><strong>研究对象与适用边界</strong>：<strong>本文全部实测结论、数据铁律与 PEFT 瓶颈分析，均来自 RWKV-7（<code>1.5B / 2.9B / 7.2B / 13.3B</code>，<code>16K → 64K</code>）在「多步工具调用 / 长程 Coding Agent」研究中的实证发现，专门针对长轨迹沙盒执行、代码编辑、错误恢复与多轮隐状态维持等 Agent 场景，不代表也不直接外推至通用闲聊、纯文本生成或其他非 Agent 领域。</strong><br><strong>内容概览</strong>：系统总结 Agent 场景下的 PEFT 监督微调实践（窄任务路由 State-Tuning、两段解耦 NoRA 微调、协议与数据工程、分布式训练优化），并重点剖析标准 NoRA 在长轨迹 Agent 中暴露的瓶颈与下一阶段 <strong>RWKV 原生记忆控制参数联合 PEFT</strong> 的研究计划。</div>
       </div>
 
       <details class="mobile-toc">
@@ -437,14 +437,14 @@
 <a class="toc-h3" href="#1-2-三组同口径核心评测对照-7-2b-原生-pi-1-5-0-沙盒">1.2 三组同口径核心评测对照（7.2B，原生 Pi 1.5.0 沙盒）</a>
 <a class="toc-h2" href="#2-rwkv-7-agent-peft-范式演进全景">2. RWKV-7 Agent PEFT 范式演进全景</a>
 <a class="toc-h3" href="#历代关键-peft-里程碑与硬指标演进">历代关键 PEFT 里程碑与硬指标演进</a>
-<a class="toc-h2" href="#3-哪些方式被实证明显更好-五大维度最佳实践">3. 哪些方式被实证明显更好？（五大维度最佳实践）</a>
+<a class="toc-h2" href="#3-在-agent-场景下哪些方式被实证明显更好-五大维度最佳实践">3. 在 Agent 场景下哪些方式被实证明显更好？（五大维度最佳实践）</a>
 <a class="toc-h3" href="#3-1-训练方法与参数化选型">3.1 训练方法与参数化选型</a>
 <a class="toc-h3" href="#3-2-课程设计-两段解耦与长度-规模配比">3.2 课程设计：两段解耦与长度/规模配比</a>
 <a class="toc-h3" href="#3-3-协议设计与-rwkv-架构专属铁律">3.3 协议设计与 RWKV 架构专属铁律</a>
 <a class="toc-h3" href="#3-4-数据构建-筛选与硬质检闸门">3.4 数据构建、筛选与硬质检闸门</a>
 <a class="toc-h3" href="#3-5-分布式训练工程-硬件调优与超参配方">3.5 分布式训练工程、硬件调优与超参配方</a>
-<a class="toc-h2" href="#4-已证伪做法与避坑红线总表">4. 已证伪做法与避坑红线总表</a>
-<a class="toc-h2" href="#5-当前标准-nora-的深水区问题与下一阶段-peft-计划">5. 当前标准 NoRA 的深水区问题与下一阶段 PEFT 计划</a>
+<a class="toc-h2" href="#4-agent-监督微调已证伪做法与避坑红线总表">4. Agent 监督微调已证伪做法与避坑红线总表</a>
+<a class="toc-h2" href="#5-标准-nora-在-agent-场景下的深水区问题与下一阶段-peft-计划">5. 标准 NoRA 在 Agent 场景下的深水区问题与下一阶段 PEFT 计划</a>
 <a class="toc-h3" href="#5-1-白盒诊断定位的三大-nora-瓶颈">5.1 白盒诊断定位的三大 NoRA 瓶颈</a>
 <a class="toc-h3" href="#5-2-我们接下来的三项深度-peft-研究与工程落地计划">5.2 我们接下来的三项深度 PEFT 研究与工程落地计划</a>
 <a class="toc-h2" href="#6-标准-peft-监督微调推荐配方与开训前-8-项硬门禁">6. 标准 PEFT 监督微调推荐配方与开训前 8 项硬门禁</a>
@@ -458,7 +458,7 @@
 
 <h2 id="0-一页核心结论-executive-summary"><a class="anchor" href="#0-一页核心结论-executive-summary" aria-hidden="true">#</a>0. 一页核心结论（Executive Summary）</h2>
 
-<p>经过多代 RWKV-7 预训练底座与数百次受控微调评测，我们在 <strong>PEFT 参数化选型、课程解耦、RWKV 底层数据契约、分布式工程优化</strong> 四个层面沉淀出了一套稳定可复现的方法论，同时也清晰定位了下一步深入 PEFT 研究的关键突破口：</p>
+<p>经过多代 RWKV-7 预训练底座与数百次<strong>面向多步 Agent 任务</strong>的受控微调评测，我们在 <strong>PEFT 参数化选型、课程解耦、RWKV 底层数据契约、分布式工程优化</strong> 四个层面沉淀出了一套面向 Agent 的稳定方法论，同时也定位了标准 PEFT 在长程 Agent 场景下特有的深水区问题（注：以下规律均基于 Agent 工具调用与代码执行研究得出，其他非 Agent 领域表现可能不同）：</p>
 
 <ol>
 <li><strong>PEFT 方法的明确分工边界</strong>
@@ -604,7 +604,9 @@
 
 <hr>
 
-<h2 id="3-哪些方式被实证明显更好-五大维度最佳实践"><a class="anchor" href="#3-哪些方式被实证明显更好-五大维度最佳实践" aria-hidden="true">#</a>3. 哪些方式被实证明显更好？（五大维度最佳实践）</h2>
+<h2 id="3-在-agent-场景下哪些方式被实证明显更好-五大维度最佳实践"><a class="anchor" href="#3-在-agent-场景下哪些方式被实证明显更好-五大维度最佳实践" aria-hidden="true">#</a>3. 在 Agent 场景下哪些方式被实证明显更好？（五大维度最佳实践）</h2>
+
+<div class="callout callout-note"><p>以下五维结论均在<strong>多步工具调用、沙盒代码编辑与长上下文 Agent 评测</strong>中经受控对照得出，聚焦 Agent 执行链路特有的协议一致性、状态稳定性与长程泛化需求，而非泛化至常规单轮对话或其他领域。</p></div>
 
 <h3 id="3-1-训练方法与参数化选型"><a class="anchor" href="#3-1-训练方法与参数化选型" aria-hidden="true">#</a>3.1 训练方法与参数化选型</h3>
 
@@ -806,15 +808,17 @@
 
 <hr>
 
-<h2 id="4-已证伪做法与避坑红线总表"><a class="anchor" href="#4-已证伪做法与避坑红线总表" aria-hidden="true">#</a>4. 已证伪做法与避坑红线总表</h2>
+<h2 id="4-agent-监督微调已证伪做法与避坑红线总表"><a class="anchor" href="#4-agent-监督微调已证伪做法与避坑红线总表" aria-hidden="true">#</a>4. Agent 监督微调已证伪做法与避坑红线总表</h2>
+
+<p class="table-note"><em>(以下红线均来自多步工具调用与长程 Coding Agent 实测踩坑复盘，仅针对 Agent 微调场景。)</em></p>
 
 <div class="table-wrap"><table><thead><tr><th style="text-align:left">类别</th><th style="text-align:left">已证伪 / 踩坑做法</th><th style="text-align:left">实测后果与根因</th><th style="text-align:left">正确替代方案</th></tr></thead><tbody><tr><td style="text-align:left"><strong>范式误用</strong></td><td style="text-align:left">用 <code>State-Tuning</code> 做通用多步 Coding Agent</td><td style="text-align:left">1,890 次受控回放证伪，新边界题泛化掉至 <code>65%</code></td><td style="text-align:left">通用 Agent 统一用权重级 PEFT（NoRA），State 仅做窄任务</td></tr><tr><td style="text-align:left"><strong>优化器误配</strong></td><td style="text-align:left"><code>NoRA (r64)</code> 配 <code>Muon</code> 优化器</td><td style="text-align:left">低秩矩阵奇异谱被压平、噪声放大，实测大幅掉分</td><td style="text-align:left">NoRA 永久锁死 <code>Adam</code></td></tr><tr><td style="text-align:left"><strong>控制器设计</strong></td><td style="text-align:left">多角色拆分控制器 / <code>Hashline</code> / 裸行号 <code>start_line</code> 编辑</td><td style="text-align:left">多角色一度 <code>0/120</code>；Hashline 命中 <code>0/16</code>；裸行号 75%–88% 报错因算偏行号</td><td style="text-align:left">单模型单循环 + 原生文本块 <code>edits: [{oldText, newText}]</code></td></tr><tr><td style="text-align:left"><strong>EOS 漏标</strong></td><td style="text-align:left">未给每段助手回复标 <code>end_target: 0</code>，或末尾 <code>.</code> 紧贴 <code>&lt;EOD&gt;</code></td><td style="text-align:left">模型不会停机、每轮写爆上限；<code>.</code> 与 <code>&lt;</code> 黏连导致词元错乱</td><td style="text-align:left">100% <code>eos-target-v2</code> + 末段强制 <code>\n\n</code> 后接 <code>&lt;EOD&gt;</code></td></tr><tr><td style="text-align:left"><strong>分词与空格</strong></td><td style="text-align:left"><code>Assistant: &lt;think </code> 多尾随空格；在 <code>.</code>/<code>&lt;/think&gt;</code> 间硬切 segment</td><td style="text-align:left">破坏前缀树边界与 <code>[5364]</code>/<code>[5439]</code> 合并词元，引发掉分与语言串台</td><td style="text-align:left">零尾随空格 + 整串编码校验 <code>concat(encode(seg_i)) == encode(full)</code></td></tr><tr><td style="text-align:left"><strong>数据毒点</strong></td><td style="text-align:left">混入高空思考（93.9% 空 <code>&lt;think&gt;</code>）、低监督比（13%）、无终轮断尾、评测日志污染</td><td style="text-align:left">旧 <code>Stage-1e</code> 全面退化不得不废弃；断尾数据让 <code>Answer</code> 分压低 34%</td><td style="text-align:left">零污染三层闸门 + 100% 终轮闭环 + 过滤空/水思考与推诿收尾</td></tr><tr><td style="text-align:left"><strong>盲目改写与去重</strong></td><td style="text-align:left">强把 <code>start_line</code> 改写成 <code>oldText</code>；仅按前 240 字符去重</td><td style="text-align:left">制造思考-动作脱节；误杀大量同前缀不同任务的优质 SWE 轨</td><td style="text-align:left">仅无损映射单点 <code>old_string</code>；按完整规范化首轮+全轨哈希去重</td></tr><tr><td style="text-align:left"><strong>退火失衡</strong></td><td style="text-align:left">Stage-2 过度塞满 30K–60K 重轨且缺失 SQL/短修复；跑过多 Epoch（≥1.5–2 ep）</td><td style="text-align:left">步数膨胀 <code>+35%</code> 撞满 30 步上限、SQL 轴回撤 <code>-4.2 pp</code>、完整停机率下降</td><td style="text-align:left">控制 Stage-2 <code>p50 ≈ 15K–20K</code>、显式保留各能力轴配额、锁死 <code>1.0 epoch</code></td></tr><tr><td style="text-align:left"><strong>数据不平衡</strong></td><td style="text-align:left">盲目引入能力断层过大的教师超长整轨，或机械复制翻倍小数据集</td><td style="text-align:left">早期实测小模型只学会格式、模仿长推理反把自己绕死；机械复制诱发背题与套话复读</td><td style="text-align:left">选用同框架难度匹配的高闭环轨迹，坚持 100% 唯一去复制</td></tr><tr><td style="text-align:left"><strong>工程隐患</strong></td><td style="text-align:left"><code>60K</code> 下强开 <code>chunk=2048</code>；未分桶直接多机跑；跨轮历史喂回 <code>&lt;EOD&gt;</code></td><td style="text-align:left">触发底层库非法访存崩溃；多卡木桶效应掉吞吐；喂回 <code>&lt;EOD&gt;</code> 导致每轮失忆</td><td style="text-align:left"><code>chunk=1024, micro_bsz=4</code> + 128 行分桶 + 严格剥离历史 <code>&lt;EOD&gt;</code></td></tr></tbody></table></div>
 
 <hr>
 
-<h2 id="5-当前标准-nora-的深水区问题与下一阶段-peft-计划"><a class="anchor" href="#5-当前标准-nora-的深水区问题与下一阶段-peft-计划" aria-hidden="true">#</a>5. 当前标准 NoRA 的深水区问题与下一阶段 PEFT 计划</h2>
+<h2 id="5-标准-nora-在-agent-场景下的深水区问题与下一阶段-peft-计划"><a class="anchor" href="#5-标准-nora-在-agent-场景下的深水区问题与下一阶段-peft-计划" aria-hidden="true">#</a>5. 标准 NoRA 在 Agent 场景下的深水区问题与下一阶段 PEFT 计划</h2>
 
-<p>在把数据纯度、协议对齐、长度分桶与两段课程都打磨到较高水准之后，我们对真实训练检查点（<code>master</code>、<code>adam_m/v</code>、SVD 谱）、训练引擎源码以及全参底座升级（<code>G1m → G1n</code>）进行了联合白盒诊断，定位出当前标准 NoRA 在 RWKV-7 长轨迹 Agent 上的<strong>三大底层瓶颈</strong>。</p>
+<p>在把 Agent 数据纯度、协议对齐、长度分桶与两段课程都打磨到较高水准之后，我们对真实 <strong>Agent 训练检查点</strong>（<code>master</code>、<code>adam_m/v</code>、SVD 谱）、训练引擎源码以及全参底座升级（<code>G1m → G1n</code>）进行了联合白盒诊断。需要特别说明的是，标准 NoRA 在常规单轮或短文本领域往往已足够好用，但在<strong>长轨迹、多轮工具交互与强噪声干扰的 Agent 研究中</strong>，以下<strong>三大底层瓶颈</strong>被急剧放大并成为当前最主要的能力天花板。</p>
 
 <h3 id="5-1-白盒诊断定位的三大-nora-瓶颈"><a class="anchor" href="#5-1-白盒诊断定位的三大-nora-瓶颈" aria-hidden="true">#</a>5.1 白盒诊断定位的三大 NoRA 瓶颈</h3>
 
@@ -882,6 +886,11 @@
 <h2 id="6-标准-peft-监督微调推荐配方与开训前-8-项硬门禁"><a class="anchor" href="#6-标准-peft-监督微调推荐配方与开训前-8-项硬门禁" aria-hidden="true">#</a>6. 标准 PEFT 监督微调推荐配方与开训前 8 项硬门禁</h2>
 
 <p>在新的联合记忆控制 PEFT 方案完成验证前，面向 <code>7.2B</code> 迭代或 <code>13.3B</code> 底座的现行生产级监督微调，建议直接沿用以下经最新实测校准后的两段式标准配方：</p>
+
+<ul>
+<li><strong>适用范围说明</strong>：以下推荐配方与门禁面向<strong>多步工具调用与长程 Coding Agent 监督微调</strong>沉淀，其他非 Agent 任务请结合对应领域分布酌情调整。
+</li>
+</ul>
 
 <h3 id="6-1-stage-1-零污染多插件长上下文开智-目标-5b-6b-exact-tokens"><a class="anchor" href="#6-1-stage-1-零污染多插件长上下文开智-目标-5b-6b-exact-tokens" aria-hidden="true">#</a>6.1 Stage-1：零污染多插件长上下文开智（目标 <code>5B–6B</code> exact tokens）</h3>
 
