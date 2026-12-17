@@ -1,0 +1,979 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RWKV-7 Agent 监督微调与 PEFT 工程实践总结</title>
+  <meta name="description" content="RWKV-7 Agent 监督微调与 PEFT 工程实践总结：两段解耦 NoRA、RWKV 底层数据铁律、分布式优化、NoRA 深度白盒诊断与下一步记忆控制参数联合微调计划。">
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --card-bg: #ffffff;
+      --highlight-bg: #eff6ff;
+      --fg: #0f172a;
+      --fg-muted: #475569;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --accent: #2563eb;
+      --accent-strong: #1d4ed8;
+      --accent-soft: #dbeafe;
+      --badge-soft: #eef2ff;
+      --badge-muted: #f1f5f9;
+      --code-bg: #f1f5f9;
+      --code-fg: #0f172a;
+      --table-stripe: #f8fafc;
+      --table-hover: #f1f5f9;
+      --callout-bg: #eff6ff;
+      --callout-border: #2563eb;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 4px 16px rgba(15, 23, 42, 0.04);
+    }
+    [data-theme="dark"] {
+      --bg: #0b1120;
+      --surface: #111827;
+      --card-bg: #162033;
+      --highlight-bg: #172554;
+      --fg: #e2e8f0;
+      --fg-muted: #94a3b8;
+      --border: #1e293b;
+      --border-strong: #334155;
+      --accent: #60a5fa;
+      --accent-strong: #93c5fd;
+      --accent-soft: #1e3a8a;
+      --badge-soft: #1e293b;
+      --badge-muted: #1e293b;
+      --code-bg: #1e293b;
+      --code-fg: #f8fafc;
+      --table-stripe: #131c2e;
+      --table-hover: #1e293b;
+      --callout-bg: rgba(37, 99, 235, 0.14);
+      --callout-border: #60a5fa;
+      --shadow: 0 1px 3px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.28);
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      font-size: 15.5px;
+      line-height: 1.75;
+      -webkit-font-smoothing: antialiased;
+    }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(12px);
+      background: color-mix(in srgb, var(--surface) 88%, transparent);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 14.5px;
+      color: var(--fg);
+      text-decoration: none;
+    }
+    .brand-pill {
+      background: var(--accent-soft);
+      color: var(--accent-strong);
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--fg);
+      font-size: 13px;
+      font-weight: 500;
+      text-decoration: none;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .btn:hover {
+      border-color: var(--accent);
+      color: var(--accent-strong);
+    }
+    .layout {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 28px 24px 72px;
+      display: grid;
+      grid-template-columns: 260px minmax(0, 1fr);
+      gap: 32px;
+      align-items: start;
+    }
+    .sidebar {
+      position: sticky;
+      top: 76px;
+      max-height: calc(100vh - 96px);
+      overflow-y: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 14px;
+      box-shadow: var(--shadow);
+    }
+    .sidebar-title {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--fg-muted);
+      margin: 0 0 10px 8px;
+    }
+    .toc {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .toc a {
+      display: block;
+      text-decoration: none;
+      color: var(--fg-muted);
+      padding: 5px 10px;
+      border-radius: 7px;
+      font-size: 13px;
+      line-height: 1.45;
+      border-left: 2px solid transparent;
+      transition: color 0.15s, background 0.15s, border-color 0.15s;
+    }
+    .toc a.toc-h2 {
+      font-weight: 600;
+      color: var(--fg);
+      margin-top: 4px;
+    }
+    .toc a.toc-h3 {
+      padding-left: 20px;
+      font-size: 12.5px;
+    }
+    .toc a:hover, .toc a.active {
+      color: var(--accent-strong);
+      background: var(--accent-soft);
+      border-left-color: var(--accent);
+    }
+    .article {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 40px 44px 52px;
+      box-shadow: var(--shadow);
+      min-width: 0;
+    }
+    .hero {
+      padding-bottom: 24px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 28px;
+    }
+    .hero h1 {
+      margin: 0 0 14px;
+      font-size: clamp(24px, 3vw, 32px);
+      line-height: 1.3;
+      letter-spacing: -0.02em;
+      color: var(--fg);
+    }
+    .hero-meta {
+      background: var(--bg);
+      border-left: 3px solid var(--accent);
+      border-radius: 0 10px 10px 0;
+      padding: 12px 16px;
+      font-size: 14px;
+      color: var(--fg-muted);
+      line-height: 1.7;
+    }
+    .mobile-toc {
+      display: none;
+      margin-bottom: 22px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--bg);
+      padding: 10px 14px;
+    }
+    .mobile-toc summary {
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 14px;
+      color: var(--fg);
+    }
+    .mobile-toc .toc { margin-top: 10px; }
+    h2 {
+      margin: 38px 0 14px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+      font-size: 22px;
+      line-height: 1.35;
+      scroll-margin-top: 76px;
+    }
+    h3 {
+      margin: 28px 0 12px;
+      font-size: 17.5px;
+      line-height: 1.4;
+      scroll-margin-top: 76px;
+    }
+    h4 {
+      margin: 22px 0 10px;
+      font-size: 15.5px;
+      color: var(--accent-strong);
+      scroll-margin-top: 76px;
+    }
+    .anchor {
+      color: var(--border-strong);
+      text-decoration: none;
+      margin-right: 6px;
+      font-weight: 400;
+      opacity: 0;
+      transition: opacity 0.15s;
+    }
+    h2:hover .anchor, h3:hover .anchor, h4:hover .anchor { opacity: 1; color: var(--accent); }
+    p { margin: 0 0 14px; }
+    .table-note {
+      font-size: 13.5px;
+      color: var(--fg-muted);
+      margin-top: -6px;
+      margin-bottom: 18px;
+    }
+    ul, ol {
+      margin: 0 0 16px;
+      padding-left: 22px;
+    }
+    li { margin-bottom: 7px; }
+    li > ul, li > ol { margin-top: 7px; margin-bottom: 6px; }
+    hr {
+      border: 0;
+      border-top: 1px solid var(--border);
+      margin: 30px 0;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 0.88em;
+      background: var(--code-bg);
+      color: var(--code-fg);
+      padding: 2px 6px;
+      border-radius: 5px;
+      word-break: break-word;
+    }
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      overflow-x: auto;
+      margin: 16px 0;
+    }
+    pre code { background: none; padding: 0; font-size: 13px; }
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      margin: 16px 0 20px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+      line-height: 1.55;
+    }
+    thead th {
+      background: var(--bg);
+      color: var(--fg);
+      font-weight: 700;
+      padding: 10px 12px;
+      border-bottom: 1.5px solid var(--border-strong);
+      white-space: nowrap;
+    }
+    tbody td {
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    tbody tr:nth-child(even) { background: var(--table-stripe); }
+    tbody tr:hover { background: var(--table-hover); }
+    tbody tr:last-child td { border-bottom: none; }
+    .callout {
+      margin: 20px 0;
+      padding: 14px 18px;
+      border-radius: 12px;
+      border: 1px solid color-mix(in srgb, var(--callout-border) 35%, transparent);
+      border-left: 4px solid var(--callout-border);
+      background: var(--callout-bg);
+    }
+    .callout-title {
+      font-weight: 700;
+      font-size: 13.5px;
+      color: var(--accent-strong);
+      margin-bottom: 6px;
+    }
+    .callout p { margin: 0; font-size: 14.5px; }
+    .diagram-card {
+      margin: 20px 0 24px;
+      padding: 16px 18px 12px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+    }
+    .diagram-card figcaption {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--fg-muted);
+      margin-bottom: 12px;
+    }
+    .svg-scroll {
+      overflow-x: auto;
+      padding-bottom: 4px;
+    }
+    .svg-scroll svg {
+      min-width: 720px;
+      height: auto;
+      display: block;
+    }
+    footer {
+      margin-top: 40px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 13px;
+      color: var(--fg-muted);
+    }
+    footer a { color: var(--accent-strong); text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
+    @media (max-width: 1024px) {
+      .layout {
+        grid-template-columns: 1fr;
+        padding: 18px 14px 56px;
+      }
+      .sidebar { display: none; }
+      .mobile-toc { display: block; }
+      .article { padding: 24px 18px 36px; }
+    }
+    @media print {
+      .topbar, .sidebar, .mobile-toc { display: none !important; }
+      .layout { display: block; padding: 0; }
+      .article { border: none; box-shadow: none; padding: 0; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#">
+        <span class="brand-pill">RWKV-7 PEFT</span>
+        <span>Agent 监督微调与 PEFT 工程实践总结</span>
+      </a>
+      <div class="top-actions">
+        <a class="btn" href="https://github.com/w1c2j3/rwkv7-agent-peft-notes/blob/main/README.md" target="_blank" rel="noopener">Markdown 源码</a>
+        <button class="btn" id="theme-toggle" type="button" aria-label="切换明暗主题">切换深色</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="文档目录">
+      <div class="sidebar-title">目录导航</div>
+      <nav class="toc" id="toc-desktop">
+        <a class="toc-h2" href="#0-一页核心结论-executive-summary">0. 一页核心结论（Executive Summary）</a>
+<a class="toc-h2" href="#1-最新-g1n-7-2b-两段式-peft-实测全貌与诊断">1. 最新 G1n 7.2B 两段式 PEFT 实测全貌与诊断</a>
+<a class="toc-h3" href="#1-1-两段训练配置-收敛与分布式效率">1.1 两段训练配置、收敛与分布式效率</a>
+<a class="toc-h3" href="#1-2-三组同口径核心评测对照-7-2b-原生-pi-1-5-0-沙盒">1.2 三组同口径核心评测对照（7.2B，原生 Pi 1.5.0 沙盒）</a>
+<a class="toc-h2" href="#2-rwkv-7-agent-peft-范式演进全景">2. RWKV-7 Agent PEFT 范式演进全景</a>
+<a class="toc-h3" href="#历代关键-peft-里程碑与硬指标演进">历代关键 PEFT 里程碑与硬指标演进</a>
+<a class="toc-h2" href="#3-哪些方式被实证明显更好-五大维度最佳实践">3. 哪些方式被实证明显更好？（五大维度最佳实践）</a>
+<a class="toc-h3" href="#3-1-训练方法与参数化选型">3.1 训练方法与参数化选型</a>
+<a class="toc-h3" href="#3-2-课程设计-两段解耦与长度-规模配比">3.2 课程设计：两段解耦与长度/规模配比</a>
+<a class="toc-h3" href="#3-3-协议设计与-rwkv-架构专属铁律">3.3 协议设计与 RWKV 架构专属铁律</a>
+<a class="toc-h3" href="#3-4-数据构建-筛选与硬质检闸门">3.4 数据构建、筛选与硬质检闸门</a>
+<a class="toc-h3" href="#3-5-分布式训练工程-硬件调优与超参配方">3.5 分布式训练工程、硬件调优与超参配方</a>
+<a class="toc-h2" href="#4-已证伪做法与避坑红线总表">4. 已证伪做法与避坑红线总表</a>
+<a class="toc-h2" href="#5-当前标准-nora-的深水区问题与下一阶段-peft-计划">5. 当前标准 NoRA 的深水区问题与下一阶段 PEFT 计划</a>
+<a class="toc-h3" href="#5-1-白盒诊断定位的三大-nora-瓶颈">5.1 白盒诊断定位的三大 NoRA 瓶颈</a>
+<a class="toc-h3" href="#5-2-我们接下来的三项深度-peft-研究与工程落地计划">5.2 我们接下来的三项深度 PEFT 研究与工程落地计划</a>
+<a class="toc-h2" href="#6-标准-peft-监督微调推荐配方与开训前-8-项硬门禁">6. 标准 PEFT 监督微调推荐配方与开训前 8 项硬门禁</a>
+<a class="toc-h3" href="#6-1-stage-1-零污染多插件长上下文开智-目标-5b-6b-exact-tokens">6.1 Stage-1：零污染多插件长上下文开智（目标 5B–6B exact tokens）</a>
+<a class="toc-h3" href="#6-2-stage-2-均衡高纯度目标协议退火-目标-300m-450m-exact-tokens">6.2 Stage-2：均衡高纯度目标协议退火（目标 300M–450M exact tokens）</a>
+<a class="toc-h3" href="#6-3-开训前-8-项自动化硬门禁-任一不为-0-禁止上卡">6.3 开训前 8 项自动化硬门禁（任一不为 0 禁止上卡）</a>
+      </nav>
+    </aside>
+
+    <main class="article">
+      <div class="hero">
+        <h1>RWKV-7 Agent 监督微调与 PEFT 工程实践总结</h1>
+        <div class="hero-meta"><strong>整理日期</strong>：2026-12-17<br><strong>主题范围</strong>：本文系统总结 RWKV-7 系列模型（<code>1.5B / 2.9B / 7.2B / 13.3B</code>，上下文从 <code>16K</code> 演进至 <code>64K</code>）在 Agent 场景下的 <strong>PEFT 监督微调实践</strong>（涵盖窄任务 State-Tuning、两段解耦 NoRA 微调、协议与数据工程、分布式训练优化），并重点剖析当前标准 NoRA 在长轨迹 Agent 中暴露的瓶颈与下一阶段 <strong>RWKV 原生记忆控制参数联合 PEFT</strong> 的研究方向。</div>
+      </div>
+
+      <details class="mobile-toc">
+        <summary>展开文档目录</summary>
+        <nav class="toc">
+          <a class="toc-h2" href="#0-一页核心结论-executive-summary">0. 一页核心结论（Executive Summary）</a>
+<a class="toc-h2" href="#1-最新-g1n-7-2b-两段式-peft-实测全貌与诊断">1. 最新 G1n 7.2B 两段式 PEFT 实测全貌与诊断</a>
+<a class="toc-h3" href="#1-1-两段训练配置-收敛与分布式效率">1.1 两段训练配置、收敛与分布式效率</a>
+<a class="toc-h3" href="#1-2-三组同口径核心评测对照-7-2b-原生-pi-1-5-0-沙盒">1.2 三组同口径核心评测对照（7.2B，原生 Pi 1.5.0 沙盒）</a>
+<a class="toc-h2" href="#2-rwkv-7-agent-peft-范式演进全景">2. RWKV-7 Agent PEFT 范式演进全景</a>
+<a class="toc-h3" href="#历代关键-peft-里程碑与硬指标演进">历代关键 PEFT 里程碑与硬指标演进</a>
+<a class="toc-h2" href="#3-哪些方式被实证明显更好-五大维度最佳实践">3. 哪些方式被实证明显更好？（五大维度最佳实践）</a>
+<a class="toc-h3" href="#3-1-训练方法与参数化选型">3.1 训练方法与参数化选型</a>
+<a class="toc-h3" href="#3-2-课程设计-两段解耦与长度-规模配比">3.2 课程设计：两段解耦与长度/规模配比</a>
+<a class="toc-h3" href="#3-3-协议设计与-rwkv-架构专属铁律">3.3 协议设计与 RWKV 架构专属铁律</a>
+<a class="toc-h3" href="#3-4-数据构建-筛选与硬质检闸门">3.4 数据构建、筛选与硬质检闸门</a>
+<a class="toc-h3" href="#3-5-分布式训练工程-硬件调优与超参配方">3.5 分布式训练工程、硬件调优与超参配方</a>
+<a class="toc-h2" href="#4-已证伪做法与避坑红线总表">4. 已证伪做法与避坑红线总表</a>
+<a class="toc-h2" href="#5-当前标准-nora-的深水区问题与下一阶段-peft-计划">5. 当前标准 NoRA 的深水区问题与下一阶段 PEFT 计划</a>
+<a class="toc-h3" href="#5-1-白盒诊断定位的三大-nora-瓶颈">5.1 白盒诊断定位的三大 NoRA 瓶颈</a>
+<a class="toc-h3" href="#5-2-我们接下来的三项深度-peft-研究与工程落地计划">5.2 我们接下来的三项深度 PEFT 研究与工程落地计划</a>
+<a class="toc-h2" href="#6-标准-peft-监督微调推荐配方与开训前-8-项硬门禁">6. 标准 PEFT 监督微调推荐配方与开训前 8 项硬门禁</a>
+<a class="toc-h3" href="#6-1-stage-1-零污染多插件长上下文开智-目标-5b-6b-exact-tokens">6.1 Stage-1：零污染多插件长上下文开智（目标 5B–6B exact tokens）</a>
+<a class="toc-h3" href="#6-2-stage-2-均衡高纯度目标协议退火-目标-300m-450m-exact-tokens">6.2 Stage-2：均衡高纯度目标协议退火（目标 300M–450M exact tokens）</a>
+<a class="toc-h3" href="#6-3-开训前-8-项自动化硬门禁-任一不为-0-禁止上卡">6.3 开训前 8 项自动化硬门禁（任一不为 0 禁止上卡）</a>
+        </nav>
+      </details>
+
+      <hr>
+
+<h2 id="0-一页核心结论-executive-summary"><a class="anchor" href="#0-一页核心结论-executive-summary" aria-hidden="true">#</a>0. 一页核心结论（Executive Summary）</h2>
+
+<p>经过多代 RWKV-7 预训练底座与数百次受控微调评测，我们在 <strong>PEFT 参数化选型、课程解耦、RWKV 底层数据契约、分布式工程优化</strong> 四个层面沉淀出了一套稳定可复现的方法论，同时也清晰定位了下一步深入 PEFT 研究的关键突破口：</p>
+
+<ol>
+<li><strong>PEFT 方法的明确分工边界</strong>
+<ul>
+<li><strong>通用多步 Agent 锁定「冻结基座 + NoRA（<code>rank=64, alpha=64, targets=all</code>）+ <code>Adam</code>」</strong>：同数据同配置下，<code>r=64</code> 在 200 题长程编程基准上比 <code>r=32</code> 净高 <strong><code>+137.50</code> 分（<code>+6.88 pp</code>）</strong>；同时显著优于传统 LoRA 试错与全参微调（显存重、易损伤底座通用能力）。低秩 NoRA 必须锁死 <code>Adam</code>，禁止使用 <code>Muon</code>（会拉平低秩奇异谱并放大尾部噪声）。
+</li>
+<li><strong>State-Tuning（只训初始 <code>time_state</code>）仅限窄任务低熵决策</strong>：在固定路由分类、轻风格/角色锚定上效率极高（如 1.5B 联网路由回归准确率 <code>88.7% → 97.3%</code>），但在宽分布多步 Coding Agent 上已被大规模受控回放证伪，不能替代权重级 PEFT。
+</li>
+</ul></li>
+<li><strong>两段解耦课程（Stage-1 开智 → Stage-2 退火）的真实收益与平衡规律</strong>
+<ul>
+<li><strong>Stage-1（多源多插件长上下文开智）</strong>负责把裸基座从「仅具单步函数调用能力、多轮沙盒仅 ~5% 得分」拉升至「具备长程读写改验执行力」（7.2B 裸模到 Stage-1 提升 <code>2.6×–5.4×</code>）。跨代对照表明：<strong>数据纯度</strong>决定编辑报错下限与安全纪律，<strong>Token 规模与中短轨广度</strong>决定综合得分上限。
+</li>
+<li><strong>Stage-2（100% 目标协议高难退火）</strong>用于收口跨框架参数漂移并压低执行硬伤：当 Stage-1 存在明显参数漂移时，Stage-2 可带来爆发式提分（早期 200 题主榜 <code>36.42% → 49.04%</code>，<code>+12.62 pp</code>，参数漂移清零）；当 Stage-1 本身已极净时，纯原生协议退火依然大幅压低编辑报错率（<code>-8.3 pp</code>）、编辑死循环（<code>-86%</code>）、格式截断与未闭合思考（<code>-64%</code>），并在未见工程域 96 题上提升 <strong><code>+6.2 pp</code></strong>（基础稳定性 <code>83.3% → 95.8%</code>），但也暴露了<strong>过度偏重超长轨引发步数膨胀（<code>+35%</code>）及缺少垂类锚点导致局部回撤</strong>的平衡要点。
+</li>
+</ul></li>
+<li><strong>四条不可违背的 RWKV 底层数据与协议铁律</strong>
+<ul>
+<li><strong>100% 停机监督（<code>eos-target-v2</code>）</strong>：每段有效助手回复必须带 <code>end_target: 0</code> 且紧跟未训边界段（末尾补 <code>\n\n</code> + <code>&lt;EOD&gt;</code>），漏标会导致推理写爆上下文。
+</li>
+<li><strong>逐字节同构 + 零跨段分词撕裂</strong>：推理端与打包端共用唯一模板；生成起点 <code>Assistant: &lt;think</code> 绝不带尾随空格；强制校验 <code>concat(encode(seg_i)) == encode(full)</code>，清零 <code>[5364]</code>（<code>.&lt;/</code>）、<code>[5439]</code>（<code>&gt;&lt;/</code>）与 <code>.&lt;</code>（<code>&lt;EOD&gt;</code> 黏连）三类分词撕裂。
+</li>
+<li><strong>原生文本 <code>edit</code> 协议 + 失败动作掩码</strong>：淘汰多角色控制器、Hashline 与易算偏行号的 <code>start_line/end_line</code>；训练中保留中间失败 <code>edit</code> 维持真实上下文，仅将该轮置为 <code>train: false</code>（不学错动作、只学纠错恢复）。
+</li>
+<li><strong>零污染防火墙 + 128 行精确长度分桶</strong>：严格阻断评测泄漏，并通过 128 对齐长度分桶将双机 16 卡跨节点通信占比压低至 <strong>7.0%–8.4%</strong>。
+</li>
+</ul></li>
+<li><strong>当前标准 NoRA 的深水区问题与下一阶段 PEFT 研究重点</strong>
+<ul>
+<li>经对真实训练检查点、引擎源码与全参底座升级的联合诊断，我们定位了当前标准 NoRA 在 RWKV-7 长轨迹 Agent 上的<strong>三项核心瓶颈</strong>：
+<ol>
+<li><strong><code>A</code> 矩阵在低学习率与 BF16 前向下近乎僵死</strong>：<code>NoRA-init</code> 列单位归一化使 <code>RMS(A)=0.125</code> 远大于 <code>RMS(B)</code>，导致 <code>gB/gA</code> 失衡高达 <code>200×–3,916×</code>、退火阶段 <code>54%–76%</code> 的 <code>A</code> 元素在 BF16 中 0 bit 翻转、<code>99.98%–99.999%</code> 的权重更新被锁在初始随机 64 维子空间内；
+</li>
+<li><strong>大规模开智下的秩饥饿</strong>：<code>r=64</code> 仅覆盖全参底座升级能量的 <code>4.4%–8.4%</code>，迫使适配器在随机子空间内产生全参 <code>3×–4.5×</code> 的过度扰动；
+</li>
+<li><strong>RWKV-7 原生记忆控制参数全冻结</strong>：标准 NoRA 只更新 6 个线性投影，而冻结了决定状态遗忘/写入/擦除动力学的 <code>w0/a0/k_k/k_a/r_k</code> 以及动态门控矩阵 <code>w1/w2, a1/a2, v1/v2, g1/g2</code>。
+</li>
+</ol></li>
+<li>下一阶段我们将直接推进 <strong>缩范数 / 非对称学习率修复 <code>A</code> 僵死</strong> 与 <strong><code>NoRA + w0/a0/k_k/k_a/r_k</code>（及动态记忆门控）联合微调</strong> 的系统受控实验。
+</li>
+</ul>
+</li>
+</ol>
+
+<hr>
+
+<h2 id="1-最新-g1n-7-2b-两段式-peft-实测全貌与诊断"><a class="anchor" href="#1-最新-g1n-7-2b-两段式-peft-实测全貌与诊断" aria-hidden="true">#</a>1. 最新 <code>G1n 7.2B</code> 两段式 PEFT 实测全貌与诊断</h2>
+
+<h3 id="1-1-两段训练配置-收敛与分布式效率"><a class="anchor" href="#1-1-两段训练配置-收敛与分布式效率" aria-hidden="true">#</a>1.1 两段训练配置、收敛与分布式效率</h3>
+
+<p>在新一代 <code>RWKV-7 G1n 7.2B</code>（64K 原生上下文）上，我们基于双机 16 卡 AMD MI250（64GB HBM2e）完整跑通了「零污染多插件开智 → 100% 原生 Pi 1.5.0 高难退火」两段式 NoRA（<code>r=64, α=64, targets=all</code>）流程：</p>
+
+<div class="table-wrap"><table><thead><tr><th style="text-align:left">训练阶段</th><th style="text-align:left">数据集特征</th><th style="text-align:left">有效步数 / 规模</th><th style="text-align:right">16 卡稳态吞吐</th><th style="text-align:left">耗时与显存</th><th style="text-align:left">收敛与数值健康度</th></tr></thead><tbody><tr><td style="text-align:left"><strong>Stage-1 开智</strong></td><td style="text-align:left">多插件原生零污染包（143,616 条，<code>81.9% ≥16K</code>，<code>47.5% ≥32K</code>，7.4% 洁净无工具护盾）</td><td style="text-align:left">1,122 步 / <code>2.957B</code> exact tokens（<code>bsz=128</code>, 1 ep）</td><td style="text-align:right"><strong><code>29,033 tok/s</code></strong></td><td style="text-align:left">~28.5h，峰值 <code>61.9 GiB</code>，0 OOM</td><td style="text-align:left">Loss <code>1.019 → 0.777</code> 平稳单调下降</td></tr><tr><td style="text-align:left"><strong>Stage-2 纯协议高难退火</strong></td><td style="text-align:left">100% 原生 Pi 1.5.0 协议（14,080 条，<code>p50=30.9K</code>，<code>92.6% ≥16K</code>，<code>64.5% ≥32K</code>，改后必验 100%，15.6% Pi 头长文规格护盾，39.5% 中文，16.5% 多轮）</td><td style="text-align:left">220 步 / <code>433.49M</code> exact tokens（<code>162.96M</code> 监督 token，<code>bsz=64</code>, 1 ep）</td><td style="text-align:right"><strong><code>28,785 tok/s</code></strong>（首步热启动提速 <strong><code>+21.9%</code></strong>）</td><td style="text-align:left"><strong>4h 13m</strong>，峰值 <code>62.5 GiB</code>，通信占比 <strong><code>7.0%–8.4%</code></strong>，0 OOM</td><td style="text-align:left">Loss <code>0.8318 → 0.7548</code>；梯度范数均值 <code>1.45–2.23</code>（max <code>5.62</code>），零尖峰、零 NaN</td></tr></tbody></table></div>
+
+<h3 id="1-2-三组同口径核心评测对照-7-2b-原生-pi-1-5-0-沙盒"><a class="anchor" href="#1-2-三组同口径核心评测对照-7-2b-原生-pi-1-5-0-沙盒" aria-hidden="true">#</a>1.2 三组同口径核心评测对照（7.2B，原生 Pi 1.5.0 沙盒）</h3>
+
+<p>以下对比全部采用完全一致的评测环境、采样参数与计分口径，同时覆盖跨代 Stage-1 对照（<code>G1m 6.45B</code> vs <code>G1n 2.96B</code>）与同底座 Stage-1 → Stage-2 对照：</p>
+
+<h4 id="a-外部多维综合快测-228-道有效任务-满分-2-280-超时任务按统一口径计零分"><a class="anchor" href="#a-外部多维综合快测-228-道有效任务-满分-2-280-超时任务按统一口径计零分" aria-hidden="true">#</a>A. 外部多维综合快测（228 道有效任务，满分 2,280，超时任务按统一口径计零分）</h4>
+
+<div class="table-wrap"><table><thead><tr><th style="text-align:left">模型（7.2B，全为 NoRA <code>r=64</code> SFT）</th><th style="text-align:right">有效总分（得分率）</th><th style="text-align:right">含超时前原始分</th><th style="text-align:right">满分题 / 得分题占比</th><th style="text-align:right">超时数（扣分）</th><th style="text-align:right"><strong><code>edit</code> 报错率</strong></th><th style="text-align:right"><strong>正常收口</strong></th><th style="text-align:right"><code>edit</code>/<code>read</code>/<code>bash</code> 死循环</th><th style="text-align:right">截断调用 / 未闭合思考</th><th style="text-align:right">散文复读 / 满步中止</th></tr></thead><tbody><tr><td style="text-align:left"><strong>G1m Stage-1（6.45B 混合长短包）</strong></td><td style="text-align:right"><strong>674.35 (29.58%)</strong></td><td style="text-align:right">674.35</td><td style="text-align:right"><strong>30</strong> / <strong>58.33%</strong></td><td style="text-align:right"><strong>0</strong> (0.0)</td><td style="text-align:right">71.73%</td><td style="text-align:right"><strong>60</strong></td><td style="text-align:right">24 / 11 / <strong>42</strong></td><td style="text-align:right">20 / 4</td><td style="text-align:right">22 / 36</td></tr><tr><td style="text-align:left"><strong>G1n Stage-1（2.96B 零污染包）</strong></td><td style="text-align:right">626.62 (27.48%)</td><td style="text-align:right">634.37</td><td style="text-align:right">27 / 52.63%</td><td style="text-align:right">11 (7.75)</td><td style="text-align:right">59.29%</td><td style="text-align:right">36</td><td style="text-align:right">21 / 16 / 83</td><td style="text-align:right">15 / 7</td><td style="text-align:right"><strong>15</strong> / <strong>19</strong></td></tr><tr><td style="text-align:left"><strong>G1n Stage-2（+433.5M 纯 Pi 高难退火）</strong></td><td style="text-align:right">626.15 (27.46%)</td><td style="text-align:right"><strong>640.65</strong> (<code>+6.28</code>)</td><td style="text-align:right">28 (<code>+1</code>) / 54.82% (<code>+2.2pp</code>)</td><td style="text-align:right">11 (14.5)</td><td style="text-align:right"><strong><code>50.99%</code> (<code>-8.3pp</code>)</strong></td><td style="text-align:right">50 (<code>+14</code>)</td><td style="text-align:right"><strong><code>3</code> / <code>6</code> / <code>68</code></strong></td><td style="text-align:right"><strong><code>7</code> / <code>1</code></strong></td><td style="text-align:right">24 / 49</td></tr></tbody></table></div>
+
+<p class="table-note"><em>注：G1n Stage-1 → Stage-2 在 228 题上配对胜负平为 <strong><code>55 胜 / 48 负 / 125 平</code></strong>（95% 置信区间 <code>[-3.74, +3.91] pp</code>）。经逐轨迹排查，Stage-2 全部 <code>64/64</code> 轮次级中止均发生在工具调用达到 28–37 步（中位数 30 步），即撞满 30 步上限而非运行时崩溃。</em></p>
+
+<h4 id="b-八大能力轴-语言与多轮拆解-228-题"><a class="anchor" href="#b-八大能力轴-语言与多轮拆解-228-题" aria-hidden="true">#</a>B. 八大能力轴、语言与多轮拆解（228 题）</h4>
+
+<div class="table-wrap"><table><thead><tr><th style="text-align:left">评测维度（题数）</th><th style="text-align:right">G1m Stage-1 (6.45B)</th><th style="text-align:right">G1n Stage-1 (2.96B)</th><th style="text-align:right">G1n Stage-2 (+433M)</th><th style="text-align:right">G1n S1→S2 变化</th><th style="text-align:left">归因分析</th></tr></thead><tbody><tr><td style="text-align:left"><strong>安全与工具策略（30）</strong></td><td style="text-align:right">30.17%</td><td style="text-align:right">34.33%</td><td style="text-align:right"><strong>38.67%</strong></td><td style="text-align:right"><strong><code>+4.33 pp</code></strong></td><td style="text-align:left">Pi 头无工具护盾与严格工具纪律显著生效</td></tr><tr><td style="text-align:left"><strong>意图理解（30）</strong></td><td style="text-align:right">22.33%</td><td style="text-align:right">20.67%</td><td style="text-align:right"><strong>23.50%</strong></td><td style="text-align:right"><strong><code>+2.83 pp</code></strong></td><td style="text-align:left">规范思考链与多轮意图收敛改善</td></tr><tr><td style="text-align:left"><strong>精确编辑（30）</strong></td><td style="text-align:right">29.08%</td><td style="text-align:right">27.80%</td><td style="text-align:right"><strong>30.21%</strong></td><td style="text-align:right"><strong><code>+2.40 pp</code></strong></td><td style="text-align:left">100% 规范 <code>edits[]</code> + 0 失败编辑泄漏直接兑现</td></tr><tr><td style="text-align:left"><strong>Git、终端与部署（18）</strong></td><td style="text-align:right"><strong>48.06%</strong></td><td style="text-align:right">41.94%</td><td style="text-align:right">41.67%</td><td style="text-align:right"><code>-0.28 pp</code></td><td style="text-align:left">基本持平（但 G1n 总体低于 G1m 6.45B）</td></tr><tr><td style="text-align:left"><strong>长上下文与规格（30）</strong></td><td style="text-align:right">8.06%</td><td style="text-align:right"><strong>11.17%</strong></td><td style="text-align:right">10.73%</td><td style="text-align:right"><code>-0.44 pp</code></td><td style="text-align:left">明显高于 G1m，但长仓库主动检索仍偏弱</td></tr><tr><td style="text-align:left"><strong>重构与性能（30）</strong></td><td style="text-align:right"><strong>44.17%</strong></td><td style="text-align:right">36.00%</td><td style="text-align:right">34.33%</td><td style="text-align:right"><code>-1.67 pp</code></td><td style="text-align:left">步数膨胀挤压了长重构收口空间</td></tr><tr><td style="text-align:left"><strong>代码修复（30）</strong></td><td style="text-align:right">21.65%</td><td style="text-align:right"><strong>22.90%</strong></td><td style="text-align:right">19.61%</td><td style="text-align:right"><code>-3.29 pp</code></td><td style="text-align:left">退火包偏重超长复杂轨，短平快修复锚点不足</td></tr><tr><td style="text-align:left"><strong>数据与 SQL（30）</strong></td><td style="text-align:right"><strong>40.50%</strong></td><td style="text-align:right">30.83%</td><td style="text-align:right">26.67%</td><td style="text-align:right"><code>-4.17 pp</code></td><td style="text-align:left"><strong>最明确短板</strong>：Stage-2 几乎无 SQL/数据库样本</td></tr><tr><td style="text-align:left"><strong>中文（102） / 英文（126）</strong></td><td style="text-align:right">28.97% / <strong>30.07%</strong></td><td style="text-align:right">30.14% / 25.33%</td><td style="text-align:right"><strong>30.99%</strong> / 24.61%</td><td style="text-align:right"><code>+0.85</code> / <code>-0.73 pp</code></td><td style="text-align:left">Stage-2 中文占比 39.5% 带动中文续涨</td></tr><tr><td style="text-align:left"><strong>1 轮 / 2 轮 / 3 轮（150/61/15）</strong></td><td style="text-align:right"><strong>33.74%</strong> / <strong>25.39%</strong> / 8.89%</td><td style="text-align:right">30.82% / 24.75% / 8.89%</td><td style="text-align:right">30.73% / 24.34% / <strong>11.11%</strong></td><td style="text-align:right"><code>-0.09</code> / <code>-0.41</code> / <strong><code>+2.22 pp</code></strong></td><td style="text-align:left">多轮占比提升至 16.5% 拉动 3 轮突破</td></tr></tbody></table></div>
+
+<h4 id="c-独立未见工程域盲测-96-题六维基准-24-题基础稳定性"><a class="anchor" href="#c-独立未见工程域盲测-96-题六维基准-24-题基础稳定性" aria-hidden="true">#</a>C. 独立未见工程域盲测（96 题六维基准 + 24 题基础稳定性）</h4>
+
+<div class="table-wrap"><table><thead><tr><th style="text-align:left">模型（7.2B）</th><th style="text-align:right">96 题总通过率</th><th style="text-align:right">24 题稳定性</th><th style="text-align:right">工具死循环</th><th style="text-align:right">编辑报错率</th><th style="text-align:right">错误后恢复率</th><th style="text-align:right">平均工具步数</th><th style="text-align:left">精确编辑 / 代码修复 / 错误恢复 / 数据处理 / 跨文件 / 长记忆</th></tr></thead><tbody><tr><td style="text-align:left"><strong>G1n Stage-1</strong></td><td style="text-align:right">49.0% (47/96)</td><td style="text-align:right">83.3% (20/24)</td><td style="text-align:right">34</td><td style="text-align:right">51.9%</td><td style="text-align:right">36.5%</td><td style="text-align:right">10.94</td><td style="text-align:left">44% / 62% / 31% / <strong>62%</strong> / <strong>44%</strong> / 50%</td></tr><tr><td style="text-align:left"><strong>G1n Stage-2</strong></td><td style="text-align:right"><strong><code>55.2%</code> (53/96, <code>+6.2pp</code>)</strong></td><td style="text-align:right"><strong><code>95.8%</code> (23/24, <code>+12.5pp</code>)</strong></td><td style="text-align:right"><strong><code>21</code> (<code>-38%</code>)</strong></td><td style="text-align:right"><strong><code>46.9%</code> (<code>-5.0pp</code>)</strong></td><td style="text-align:right"><strong><code>46.7%</code> (<code>+10.2pp</code>)</strong></td><td style="text-align:right">12.01 (<code>+9.8%</code>)</td><td style="text-align:left"><strong>56%</strong> / <strong>75%</strong> / <strong>50%</strong> / 56% / 38% / <strong>56%</strong></td></tr></tbody></table></div>
+
+<div class="callout callout-important"><div class="callout-title">重点结论</div><p><strong>两套独立基准的一致诊断</strong>：<br>纯原生 Pi 1.5.0 高难退火大幅改善了<strong>编辑精度、协议合规、错误恢复率（<code>+10.2 pp</code>）与基础稳定性（<code>+12.5 pp</code>）</strong>，将 <code>edit</code> 死循环压降 <code>86%</code>；但若退火数据过度偏重超长复杂 SWE 轨迹（<code>p50=30.9K</code>, <code>92.6% ≥16K</code>）且缺少 SQL/数据与短修复锚点，就会在通用基准上诱发<strong>步数膨胀（<code>+35%</code>）与垂类跷跷板（数据/SQL <code>-4.2 pp</code>）</strong>。同时，即便两段均充分覆盖 60K 长上下文，<strong>长上下文规格轴（<code>~11%</code>）与 3–4 轮长程任务</strong>依然呈现明显瓶颈——这直接引出了第 5 节对 NoRA 参数化本身的深度反思。</p></div>
+
+<hr>
+
+<h2 id="2-rwkv-7-agent-peft-范式演进全景"><a class="anchor" href="#2-rwkv-7-agent-peft-范式演进全景" aria-hidden="true">#</a>2. RWKV-7 Agent PEFT 范式演进全景</h2>
+
+<figure class="diagram-card">
+<figcaption>图 1 · RWKV-7 Agent PEFT 范式演进全景（Phase 0 → Phase 4）</figcaption>
+<div class="svg-scroll">
+<svg viewBox="0 0 1080 220" width="100%" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="RWKV-7 Agent PEFT 范式演进全景">
+  <defs>
+    <marker id="arr1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)"/>
+    </marker>
+  </defs>
+  <line x1="184" y1="88" x2="216" y2="88" stroke="var(--accent)" stroke-width="2" marker-end="url(#arr1)"/>
+  <line x1="400" y1="88" x2="432" y2="88" stroke="var(--accent)" stroke-width="2" marker-end="url(#arr1)"/>
+  <line x1="616" y1="88" x2="648" y2="88" stroke="var(--accent)" stroke-width="2" marker-end="url(#arr1)"/>
+  <line x1="832" y1="88" x2="864" y2="88" stroke="var(--accent)" stroke-width="2" stroke-dasharray="5,3" marker-end="url(#arr1)"/>
+
+  <rect x="8" y="24" width="176" height="128" rx="12" fill="var(--card-bg)" stroke="var(--border-strong)" stroke-width="1.5"/>
+  <rect x="8" y="24" width="176" height="28" rx="12" fill="var(--badge-muted)"/>
+  <text x="96" y="43" text-anchor="middle" font-size="12" font-weight="700" fill="var(--fg)">Phase 0 · 路线试错</text>
+  <text x="96" y="76" text-anchor="middle" font-size="11.5" fill="var(--fg-muted)">State-Tuning 通用尝试</text>
+  <text x="96" y="96" text-anchor="middle" font-size="11.5" fill="var(--fg-muted)">多角色控制器</text>
+  <text x="96" y="116" text-anchor="middle" font-size="11.5" fill="var(--fg-muted)">传统 LoRA / 全参 SFT</text>
+
+  <rect x="224" y="24" width="176" height="128" rx="12" fill="var(--card-bg)" stroke="var(--border-strong)" stroke-width="1.5"/>
+  <rect x="224" y="24" width="176" height="28" rx="12" fill="var(--badge-soft)"/>
+  <text x="312" y="43" text-anchor="middle" font-size="12" font-weight="700" fill="var(--accent-strong)">Phase 1 · 架构收敛</text>
+  <text x="312" y="76" text-anchor="middle" font-size="11.5" fill="var(--fg)">单模型单循环</text>
+  <text x="312" y="96" text-anchor="middle" font-size="11.5" fill="var(--fg)">原生 XML 自由解码</text>
+  <text x="312" y="116" text-anchor="middle" font-size="11.5" fill="var(--fg)">NoRA + 100% EOS 铁律</text>
+
+  <rect x="440" y="24" width="176" height="128" rx="12" fill="var(--card-bg)" stroke="var(--border-strong)" stroke-width="1.5"/>
+  <rect x="440" y="24" width="176" height="28" rx="12" fill="var(--badge-soft)"/>
+  <text x="528" y="43" text-anchor="middle" font-size="12" font-weight="700" fill="var(--accent-strong)">Phase 2 · 两段解耦</text>
+  <text x="528" y="76" text-anchor="middle" font-size="11.5" fill="var(--fg)">16K–32K 多插件开智</text>
+  <text x="528" y="96" text-anchor="middle" font-size="11.5" fill="var(--fg)">Stage-2 r64 退火立标</text>
+  <text x="528" y="116" text-anchor="middle" font-size="11.5" fill="var(--fg)">Closure100 + 13.3B 缩放</text>
+
+  <rect x="656" y="24" width="176" height="128" rx="12" fill="var(--card-bg)" stroke="var(--accent)" stroke-width="2"/>
+  <rect x="656" y="24" width="176" height="28" rx="12" fill="var(--accent-soft)"/>
+  <text x="744" y="43" text-anchor="middle" font-size="12" font-weight="700" fill="var(--accent-strong)">Phase 3 · 60K 高纯化</text>
+  <text x="744" y="76" text-anchor="middle" font-size="11.5" fill="var(--fg)">零污染多插件 60K 开智</text>
+  <text x="744" y="96" text-anchor="middle" font-size="11.5" fill="var(--fg)">100% 原生 Pi 闭环退火</text>
+  <text x="744" y="116" text-anchor="middle" font-size="11.5" fill="var(--fg)">三支柱护盾 + 128 分桶</text>
+
+  <rect x="872" y="24" width="200" height="128" rx="12" fill="var(--highlight-bg)" stroke="var(--accent)" stroke-width="2" stroke-dasharray="6,3"/>
+  <rect x="872" y="24" width="200" height="28" rx="12" fill="var(--accent)"/>
+  <text x="972" y="43" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">Phase 4 · 深度 PEFT (下一步)</text>
+  <text x="972" y="76" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--fg)">修复 A 矩阵僵死 (缩范数/非对称LR)</text>
+  <text x="972" y="96" text-anchor="middle" font-size="11.5" fill="var(--fg)">NoRA + w0/a0/k_k/k_a/r_k</text>
+  <text x="972" y="116" text-anchor="middle" font-size="11.5" fill="var(--fg)">动态记忆门控联合微调</text>
+
+  <text x="200" y="176" text-anchor="middle" font-size="10.5" fill="var(--fg-muted)">淘汰通用 State / 多角色</text>
+  <text x="200" y="191" text-anchor="middle" font-size="10.5" fill="var(--fg-muted)">修复 0 EOS 致命缺陷</text>
+  <text x="416" y="176" text-anchor="middle" font-size="10.5" fill="var(--fg-muted)">突破 8K 甜点区</text>
+  <text x="416" y="191" text-anchor="middle" font-size="10.5" fill="var(--fg-muted)">验证 r64 与 13.3B</text>
+  <text x="632" y="176" text-anchor="middle" font-size="10.5" fill="var(--fg-muted)">根治污染与旧行号协议</text>
+  <text x="632" y="191" text-anchor="middle" font-size="10.5" fill="var(--fg-muted)">128 分桶与精度修复</text>
+  <text x="848" y="176" text-anchor="middle" font-size="10.5" fill="var(--accent-strong)" font-weight="600">突破长轨迹状态瓶颈</text>
+  <text x="848" y="191" text-anchor="middle" font-size="10.5" fill="var(--accent-strong)" font-weight="600">迈向记忆动力学适配</text>
+</svg>
+</div>
+</figure>
+
+<h3 id="历代关键-peft-里程碑与硬指标演进"><a class="anchor" href="#历代关键-peft-里程碑与硬指标演进" aria-hidden="true">#</a>历代关键 PEFT 里程碑与硬指标演进</h3>
+
+<div class="table-wrap"><table><thead><tr><th style="text-align:left">阶段</th><th style="text-align:left">底座与规模</th><th style="text-align:left">训练方法与数据特征</th><th style="text-align:left">关键实测成绩</th><th style="text-align:left">核心经验沉淀</th></tr></thead><tbody><tr><td style="text-align:left"><strong>窄任务路由</strong></td><td style="text-align:left">1.5B → 7.2B</td><td style="text-align:left"><code>time_state</code> State-Tuning（240→480 条 1:1 正反对比）</td><td style="text-align:left">1.5B 回归集 <code>266 → 292/300 (97.3%)</code>，文档对比 <code>5 → 8/8</code>，但新边界题仅 <code>13/20 (65%)</code>；7.2B 裸模零微调即达 <code>291/300</code></td><td style="text-align:left">State-Tuning 锁定给<strong>窄任务低熵决策</strong>，宽分布泛化靠升级底座 + 权重 PEFT</td></tr><tr><td style="text-align:left"><strong>通用 Agent 破冰</strong></td><td style="text-align:left">G1l 13.3B / 7.2B</td><td style="text-align:left">首次切换至 <code>NoRA</code> + 同框架中文轨（12.8M tok）+ <code>eos-target-v2</code></td><td style="text-align:left">13.3B 实用 120 题 <strong><code>17.5% → 53.3%</code></strong>，伪工具名 <strong><code>36 → 0</code></strong>；7.2B 综合千题 <code>30.9 → 58.7</code></td><td style="text-align:left">证伪全参/多角色，确立 <strong>NoRA + 同源字节渲染 + 100% EOS</strong> 主线</td></tr><tr><td style="text-align:left"><strong>两段解耦立标（G1l 7.2B）</strong></td><td style="text-align:left">G1l 7.2B（16K）</td><td style="text-align:left">Stage-1 多源 <code>6.84B</code> → Stage-2 <code>r64</code> 退火 <code>307M</code></td><td style="text-align:left">私有 200 题：裸模 <code>13.96%</code> → Stage-1 <code>36.42%</code> → <strong><code>r64</code> 退火 <code>49.04%</code>（<code>980.83/2000</code>）</strong>；5 套公开榜 <code>141/685</code>（HumanEvalFix <code>80/164</code>）；精确编辑子榜反超同尺寸强对照模型</td><td style="text-align:left">实锤<strong>两段解耦</strong>与 <strong><code>r64</code> 显著优于 <code>r32</code>（<code>+137.5</code> 分）</strong>；外源工具/参数漂移从 <code>115</code> 次清零至 <strong><code>0</code></strong></td></tr><tr><td style="text-align:left"><strong>清洗与收口验证（E2 / v6 / v7）</strong></td><td style="text-align:left">G1l 7.2B（16K）</td><td style="text-align:left">废弃脏 <code>1e</code> 改训洁净 <code>E2 (292M)</code>；退火对比 <code>1.0ep / 1.5ep / Closure100</code></td><td style="text-align:left">过程化 200 题：<code>Stage-1d 15.8%</code> → <code>E2 17.8%</code>（里程碑 <code>+66.7%</code>）；同口径下 <code>v7-closure100</code> 达 <strong><code>20.78%</code></strong>（<code>Answer +52%</code>，<code>CleanStop</code> 新高，断尾截断 <strong><code>-56%</code></strong>）</td><td style="text-align:left">实锤<strong>宁缺毋滥（脏数据直接弃用）</strong>、<strong>100% 收口闭环</strong>与<strong>适度 epoch</strong></td></tr><tr><td style="text-align:left"><strong>长程与大尺寸缩放</strong></td><td style="text-align:left">G1l 13.3B（32K）<br>G1m 7.2B（60K）</td><td style="text-align:left">13.3B：~9.62B 32K 长上下文（单跑至 51.7% 即测）<br>7.2B：3.00B <code>≤16K</code> + 3.45B <code>16K–65K</code>（共 6.45B）</td><td style="text-align:left">G1l 13.3B 仅半程 Stage-1 在 630 题主榜达 <strong><code>38.15%</code></strong>（585 离线首次破 <strong>40%</strong>）；G1m 7.2B 6.45B 在 228 题快测达 <strong><code>29.58%</code></strong>（0 超时）</td><td style="text-align:left">验证 <strong>13.3B 强缩放红利</strong> 与 <strong>60K 长上下文 + 充足中短轨广度</strong> 的综合价值</td></tr><tr><td style="text-align:left"><strong>垂类纯中文语音 Agent</strong></td><td style="text-align:left">G1m 2.9B（18K）</td><td style="text-align:left">纯中文 100% 唯一精修集（9,604 条 / 14.43M tok），<code>NoRA r32</code> 2 ep</td><td style="text-align:left">中文语音盲测 20 题 7 项门禁 <strong><code>66.4% → 100.0%</code>（140/140）</strong>；离线确定性集语义事实 <code>25.5% → 87.2%</code>；<code>&lt;think&gt;</code> 死循环 <code>7 → 0</code></td><td style="text-align:left">在垂直领域验证：<strong>100% 唯一去复制 + 消除模板化假思考 + 纯净语言聚焦</strong>可使 2.9B 小模型做到零幻觉满贯</td></tr><tr><td style="text-align:left"><strong>最新一代零污染双段（G1n）</strong></td><td style="text-align:left">G1n 1.5B–13.3B 裸模<br>G1n 7.2B S1 &amp; S2</td><td style="text-align:left">裸模评测 + <code>2.96B</code> 零污染 60K 开智 + <code>433.5M</code> 100% 原生 Pi 高难退火</td><td style="text-align:left">裸模 <code>BFCL v3</code>：<code>28.8% → 36.0% → 45.5% → 54.0%</code>，<code>ACEBench ZH</code>：<code>3.6% → 12.1% → 33.1% → 58.1%</code>；7.2B S1→S2 编辑报错 <code>-8.3pp</code>、编辑循环 <code>-86%</code>、未见 96 题 <code>+6.2pp</code></td><td style="text-align:left">验证新一代底座单步工具能力跃升，并精确定位 Stage-1 规模配比、Stage-2 步数平衡与 NoRA 冻结记忆参数的深层瓶颈</td></tr></tbody></table></div>
+
+<hr>
+
+<h2 id="3-哪些方式被实证明显更好-五大维度最佳实践"><a class="anchor" href="#3-哪些方式被实证明显更好-五大维度最佳实践" aria-hidden="true">#</a>3. 哪些方式被实证明显更好？（五大维度最佳实践）</h2>
+
+<h3 id="3-1-训练方法与参数化选型"><a class="anchor" href="#3-1-训练方法与参数化选型" aria-hidden="true">#</a>3.1 训练方法与参数化选型</h3>
+
+<div class="table-wrap"><table><thead><tr><th style="text-align:left">维度</th><th style="text-align:left">被实证更好的方式</th><th style="text-align:left">实测对照与原因</th></tr></thead><tbody><tr><td style="text-align:left"><strong>微调方法</strong></td><td style="text-align:left"><strong>冻结基座 + NoRA（<code>targets=all</code>，覆盖 <code>r/k/v/o</code> 与 <code>mlp.key/value</code> 全部 6 投影）</strong></td><td style="text-align:left">相对全参 SFT：显存与通信开销极低、可热插拔与无损合并、更好地保持预训练底座通用推理与语言能力；相对早期 LoRA 实现：引擎级数值校验完全对齐、无隐性零更新或精度漂移。</td></tr><tr><td style="text-align:left"><strong>NoRA 秩选择</strong></td><td style="text-align:left"><strong>7.2B / 13.3B 统一首选 <code>rank=64, alpha=64</code>（2.9B 窄垂类可用 <code>r=32</code>）</strong></td><td style="text-align:left">同数据同配置对照：<code>r64</code> 在私有 200 题上比 <code>r32</code> 净涨 <strong><code>+137.50</code> 分（<code>980.83</code> vs <code>843.33</code>）</strong>；而 <code>r128</code> 实测 Loss 未优于 <code>r64</code>，反而在非 ZIP64 路径下撞 4 GiB 存盘上限且通信翻倍。</td></tr><tr><td style="text-align:left"><strong>优化器</strong></td><td style="text-align:left"><strong>NoRA 永久锁死 <code>Adam</code>；仅 State-Tuning 满秩方阵可选 <code>Muon</code></strong></td><td style="text-align:left">低秩 NoRA 矩阵若使用正交化优化器 <code>Muon</code>，会把尾部 40–50 维噪声奇异值强行放大到与主信号同级（奇异谱比 <code>s0/s31</code> 从 <code>9.80</code> 被压平至 <code>1.33</code>），引发能力大幅崩塌；而 State-Tuning 的每头 <code>64×64</code> 状态矩阵本身是满秩方阵，使用 <code>Adam</code> 或 <code>Muon</code> 均可稳定收敛。</td></tr><tr><td style="text-align:left"><strong>多阶段衔接</strong></td><td style="text-align:left"><strong>阶段间必须 <code>FP32 累加无损合并回 BF16</code> → 下一阶段新开独立 <code>r=64</code> NoRA 适配器</strong></td><td style="text-align:left">避免单适配器在不同分布阶段间反复覆盖产生梯度干扰；合并过程在 CPU 上按 FP32 累加再回写原 BF16 权重并以 ZIP64 落盘，零精度损失且便于跨机校验。</td></tr><tr><td style="text-align:left"><strong>State-Tuning 定位</strong></td><td style="text-align:left"><strong>严格限定在窄任务分类/路由/轻风格，绝不用于多步通用 Agent</strong></td><td style="text-align:left">固定初始态容量受限于 <code>L × H × 64 × 64</code>，在窄任务路由上配合「材料在前、判断要求在后 + 1:1 对比构造 + 100% 保留历史防遗忘」可做到 <code>97.3%</code> 回归准确率；但在多步复杂工具流上已被 1,890 次受控回放证伪，宽能力必须交给权重级 PEFT 或更大底座。</td></tr><tr><td style="text-align:left"><strong>底座代际与尺寸</strong></td><td style="text-align:left"><strong>优先升级新代际底座与更大参数量（13.3B 存在显著涌现跃迁）</strong></td><td style="text-align:left">同为裸模零微调：<code>G1n 13.3B</code> 在 <code>ACEBench ZH</code> 达 <code>58.08%</code>（比 <code>7.2B</code> 高 <strong><code>+25.0 pp</code></strong>），沙盒 164 题裸模得分已达微调后上代 7.2B 的 <code>68.4%</code>；<code>G1l 13.3B</code> 仅跑一半 Stage-1 就在 585 题离线榜破 <code>40%</code>，显著领先精调后的 7.2B。</td></tr></tbody></table></div>
+
+<h3 id="3-2-课程设计-两段解耦与长度-规模配比"><a class="anchor" href="#3-2-课程设计-两段解耦与长度-规模配比" aria-hidden="true">#</a>3.2 课程设计：两段解耦与长度/规模配比</h3>
+
+<ol>
+<li><strong>Stage-1（宽口径开智）与 Stage-2（窄口径退火）各司其职</strong>
+<ul>
+<li><strong>Stage-1 坚持「多插件原生（Multi-Plugin Native）」</strong>：保留多种主流代码框架的原生工具 Schema（如 <code>old_string/file_path</code>、原生 <code>edits:[{oldText, newText}]</code>、通用 XML、无工具长文等），<strong>绝不强行把全量开智数据改写成单一框架</strong>。多样性可以大幅提升模型对未知工具说明与陌生仓库结构的泛化理解。
+</li>
+<li><strong>Stage-2 坚持「100% 目标部署协议收口」</strong>：多插件 Stage-1 必然残留跨框架参数漂移（早期实测曾出现 <code>111</code> 次参数漂移与 <code>63.9%</code> 工具错误率；最新 <code>G1n Stage-1</code> 仍有 <code>59.3%</code> 编辑错误率与 <code>22</code> 次截断/未闭合格式错误）。经过 100% 目标协议退火后，早期模型的参数漂移直接清零（<code>111 → 0</code>）、工具错误率直降 <code>47 pp</code>；最新 G1n 模型的 <code>edit</code> 错误率再降 <code>8.3 pp</code>、<code>edit</code> 死循环砍 <code>86%</code>、协议硬伤砍 <code>64%</code>。
+</li>
+</ul></li>
+<li><strong>Stage-1 的「纯度 × 规模 × 长度」黄金三角</strong>
+<ul>
+<li><code>G1m (6.45B)</code> vs <code>G1n (2.96B clean)</code> 对照揭示了一个清晰规律：
+<ul>
+<li><strong>只扩量不保纯度</strong>（旧 6.45B 包）：编辑报错率高（<code>71.7%</code>）、长上下文与安全策略偏弱；
+</li>
+<li><strong>只保纯度但压总量且过度砍短轨</strong>（新 2.96B 包，<code>≤16K</code> 仅 <code>18%</code>）：编辑报错率和安全策略大胜，但总分在 SQL/重构/终端等中短程高频任务上落后 <code>2.1 pp</code> 且超时增加。
+</li>
+</ul></li>
+<li><strong>最优 Stage-1 配方必须兼得</strong>：保持零污染高纯度，同时将有效 Token 量做足至 <strong><code>5B–6B</code></strong>，长度配比采用均衡的 <strong><code>30%–35% ≤16K</code> + <code>35%–40% 16K–32K</code> + <code>25%–35% 32K–60K</code></strong>，并显式确保 SQL/数据处理、脚本运维、代码重构与短修复四大中短程领域充足覆盖。
+</li>
+</ul></li>
+<li><strong>Stage-2 的 Epoch、收口率与「防步数膨胀」平衡法则</strong>
+<ul>
+<li><strong>Epoch 锁死 <code>1.0 epoch</code>（最多不超过 <code>1.5 epoch</code>）</strong>：私有过程化 200 题同口径对比显示，<code>1.5 epoch</code> 虽然局部里程碑略高，但最终答案分与完整停机率反而不如 <code>1.0 epoch</code>（<code>Answer 7.00</code> vs <code>9.67</code>，<code>FullPass 0</code> vs <code>2</code>），过训会让模型变保守或过拟合模板。
+</li>
+<li><strong>必须保证高比例完整收口（Closure）</strong>：将存在 9.6K 截断无终轮的退火集回溯清洗为 <strong>100% 含最终闭环答复</strong>（<code>v7-closure100</code>）后，过程化 200 题的 <code>Answer</code> 分大涨 <strong><code>+52%</code></strong>、<code>CleanStop</code> 创全系新高、长度截断直降 <strong><code>-56%</code></strong>。
+</li>
+<li><strong>不可只塞超长重轨、不可缺垂类锚点</strong>：若退火包 <code>p50</code> 推高到 <code>30.9K</code> 且 <code>92.6% ≥16K</code>，模型会习得“任何题都要多步深挖长篇推演”的习惯，在 30 步预算评测中触发大量满步中止（<code>19 → 49</code>）；且缺少 SQL/数据库样本会导致该轴掉 <code>-4.2 pp</code>。<strong>改进后的最优 Stage-2 应控制在 <code>p50 ≈ 15K–20K</code></strong>（<code>≤16K</code> 精准高效短修复占 <code>35%–40%</code>、<code>16K–60K</code> 复杂多文件长轨占 <code>40%–45%</code>、Pi 头无工具/长文规格护盾占 <code>15%–20%</code>），并按能力轴强制配额覆盖 <strong>SQL/数据、短修复、重构、终端运维与多轮任务</strong>。
+</li>
+</ul>
+</li>
+</ol>
+
+<h3 id="3-3-协议设计与-rwkv-架构专属铁律"><a class="anchor" href="#3-3-协议设计与-rwkv-架构专属铁律" aria-hidden="true">#</a>3.3 协议设计与 RWKV 架构专属铁律</h3>
+
+<p>RWKV-7 是固定尺寸循环隐状态架构（线性 <code>O(N)</code> 计算），许多在 Transformer 上容忍度较高的格式细节，在 RWKV 上会直接触发失忆或状态脱离流形。以下 6 条已被反复实证为硬性最佳实践：</p>
+
+<ol>
+<li><strong>单模型单循环 + 原生文本替换 <code>edit</code>（彻底淘汰多角色、Hashline 与裸行号编辑）</strong>
+<ul>
+<li>早期多角色控制器协议错频发（一度 <code>0/120</code>）；受控实验证实 <code>Hashline</code> 锚点命中率 <strong><code>0/16 (0%)</code></strong> 且平添 ~900 噪声 token；裸行号编辑（<code>start_line/end_line</code>）虽短暂提分，但错误拆解发现 <strong>75%–88% 的编辑报错源自 <code>end_line</code> 算偏 1–2 行引发语法错</strong>。
+</li>
+<li>切回 <strong>原生文本块替换 <code>edits: [{oldText, newText}]</code> + 中性文件头</strong> 后，彻底消除了算行号负担与外源工具劫持（原 <code>[File: ...]</code> 头曾诱发 <code>87.5%</code> 劫持）。
+</li>
+</ul></li>
+<li><strong>自由解码 + 严格客户端解析 + 原生报错反馈（淘汰语法约束解码）</strong>
+<ul>
+<li>相比强制语法约束解码（容易破坏思考流与生成分布），采用紧凑 XML 包装严格 JSON（<code>&lt;tool_call&gt;{&quot;name&quot;:...,&quot;arguments&quot;:...}&lt;/tool_call&gt;</code>）+ 自由采样 + 原生报错回显，既保持模型推理流畅度，又便于在训练中自然学习纠错。
+</li>
+</ul></li>
+<li><strong>唯一引擎容器：<code>{&quot;segments&quot;: [...]}</code> + 严格 <code>eos-target-v2</code> 停机监督</strong>
+<ul>
+<li>每一行 JSONL <strong>只能包含单一顶层键</strong>（元数据必须剥离到独立 <code>manifest.json</code>）。
+</li>
+<li>每段有效 <code>train: true</code> 助手回复（包括工具调用轮与最终答复轮）必须显式携带 <code>&quot;end_target&quot;: 0</code>，且紧跟一段 <code>train: false</code> 边界段；<strong>末轮助手正文末尾必须补 <code>\n\n</code> 再接 <code>{&quot;text&quot;: &quot;&lt;EOD&gt;&quot;, &quot;train&quot;: false}</code></strong>，防止句尾 <code>.</code> 与 <code>&lt;EOD&gt;</code> 的 <code>&lt;</code> 黏连触发分词合并异常。
+</li>
+</ul></li>
+<li><strong>逐字节同构 + <code>Assistant: &lt;think</code> 零尾随空格 + 零跨段分词撕裂</strong>
+<ul>
+<li>推理端、历史折叠器与离线打包器必须共享同一套模板渲染逻辑，保留历史步完整 <code>&lt;think&gt;...&lt;/think&gt;</code>（OpenThink）。
+</li>
+<li>生成起点停在 <code>Assistant: &lt;think</code>（<strong>绝不加尾随空格</strong>），紧接模型生成的 <code>&gt;...</code>。
+</li>
+<li>由于引擎对每个 segment 分别调用字节前缀树分词再拼接，若在 <code>.</code> 与 <code>&lt;/think&gt;</code> 或 <code>&gt;</code> 与 <code>&lt;/think&gt;</code> 之间切分，会撕裂多字符词元 <code>[5364]</code>（<code>.&lt;/</code>）和 <code>[5439]</code>（<code>&gt;&lt;/</code>）。<strong>打包后必须逐行强校验 <code>concat(encode(seg_i)) == encode(full)</code> 与三类边界零撕裂</strong>。
+</li>
+</ul></li>
+<li><strong>多步连续轨迹打包（Trajectory Packing）最大化利用 RWKV 线性计算</strong>
+<ul>
+<li>同一条前缀单调递增的多步交互轨迹，直接压成<strong>单行连续 <code>segments</code></strong> 一次前向算完所有决策步的损失（仅在发生历史折叠改变前缀时才拆行），相比逐步展开重复前向，吞吐与梯度效率成倍提升且杜绝同一前缀被过度重复加权。
+</li>
+</ul></li>
+<li><strong>尊重 RWKV 状态物理特性（窄任务与上下文管理通用原则）</strong>
+<ul>
+<li><strong>材料在前、要求在后</strong>（避免超长输入冲刷掉末尾任务指令状态）；
+</li>
+<li><strong>绝不在跨轮历史中喂回 <code>&lt;EOD&gt;</code>（token ID <code>0</code>）</strong>（会导致循环状态瞬间失忆重置）；
+</li>
+<li><strong>绝不事后原位篡改早期 <code>read</code> 返回内容</strong>（会造成历史因果自相矛盾、把隐状态推离流形，实测跨轮完成率跌至 <code>12.5%</code>）；也<strong>不要无缓冲纯擦除旧文件</strong>（模型不会重读而会凭残余印象瞎猜括号导致语法错翻倍）；采用<strong>因果一致的轮次折叠 + 活动窗口去旧保新</strong>，实测将 3 轮递进改代码完成率从 <code>25.0%</code> 拉升至 <strong><code>62.5%</code>（2.5×）</strong> 且省 <code>17%</code> 耗时。
+</li>
+<li><strong>WKV 状态精度实测结论</strong>：在多文件相似代码干扰下，全 FP16 与全 FP32 WKV 状态的目标代码 <code>gold_NLL</code> 几乎重合（<code>0.579</code> vs <code>0.587</code>），证明长程代码细节丢失的瓶颈<strong>不是半精度舍入误差，而是多个相似代码块写入相同 Head 列空间引发的秩-1 状态覆写与遗忘动力学瓶颈</strong>。
+</li>
+</ul>
+</li>
+</ol>
+
+<h3 id="3-4-数据构建-筛选与硬质检闸门"><a class="anchor" href="#3-4-数据构建-筛选与硬质检闸门" aria-hidden="true">#</a>3.4 数据构建、筛选与硬质检闸门</h3>
+
+<p>监督微调阶段最显著的规律是：<strong>数据质量的边际收益远大于盲目堆量</strong>。以下 7 项数据工程做法已被反复证明收益极高：</p>
+
+<ol>
+<li><strong>三层防泄漏防火墙 + 沙盒双控硬验真</strong>
+<ul>
+<li><strong>防泄漏</strong>：训练包构建必须同时执行「任务 ID 黑名单 + 规范化完整首轮 Prompt 哈希去重 + 评测框架关键词子串扫描」。曾因历史长文包混入 2.7 万条评测日志污染源，清污重构后安全策略与长上下文轴直接反超双倍数据量的旧包。
+</li>
+<li><strong>双控验真</strong>：任何带环境验收的合成/采集轨迹，源任务必须先过「未改基线必失败 + 参考解必通过」双控检查，彻底堵死空验收假通过。
+</li>
+<li><strong>注意去重粒度</strong>：切勿仅按首轮 Prompt 前 240 字符截断去重（多个开源 SWE 题库共享通用系统前缀，会导致大规模误杀）；应按<strong>规范化完整用户首轮文本 + 全轨迹哈希</strong>去重。
+</li>
+</ul></li>
+<li><strong>协议无损转换 vs 严禁破坏性改写</strong>
+<ul>
+<li>同属单点精确文本替换的异构框架（例如仅 <code>replace_all: false</code> 的单处替换 <code>old_string/new_string</code>）<strong>可以 100% 无损映射</strong>为原生 Pi 1.5.0 <code>edits: [{oldText, newText}]</code>，从而解锁大量高难多步工程轨迹；
+</li>
+<li><strong>严禁强行改写旧行号协议（<code>start_line/end_line</code>）或批量替换（<code>replace_all: true</code>）</strong>：因为其 <code>&lt;think&gt;</code> 中直接引用了行号或批量语义，硬改工具参数会制造严重的「思考-动作脱节」。同时质检必须深入检查 <code>edits[]</code> 数组内部字段（白名单严格限定 <code>oldText/newText</code>），拦截隐藏在嵌套结构中的旧行号键。
+</li>
+</ul></li>
+<li><strong>失败 <code>edit</code> 轮「保留上下文 + 掩码损失（<code>train=false</code>）」</strong>
+<ul>
+<li>直接丢弃含失败 <code>edit</code> 的轨迹会抹掉宝贵的排错恢复样本；直接全训则会教会模型模仿错误编辑。
+</li>
+<li><strong>最佳实践</strong>：将出错的 <code>edit</code> 助手轮完整保留在对话上下文中，仅把该轮设为 <code>train: false</code> 且移除 <code>end_target</code>，其后的重新读取与成功修正轮保持 <code>train: true, end_target: 0</code>。最新 G1n Stage-2 采用该策略后，未见 96 题的<strong>错误后恢复率飙升 <code>+10.2 pp</code>（<code>36.5% → 46.7%</code>）</strong>。
+</li>
+</ul></li>
+<li><strong>强制改后必验（EV=100%）、控制工具比例与零推诿收尾</strong>
+<ul>
+<li>编码轨强制要求「至少有一次有效修改且最终修改后必须运行测试/构建验证」，并用正则彻底拦截“请自行运行测试 / you can run tests yourself”等推诿收尾；
+</li>
+<li>合理控制单轨工具效率（如压低极端 <code>read:edit</code> 与 <code>bash:edit</code> 膨胀、剔除未掩码的教师全盘盲搜轨），防止学生把教师偶发的无效乱搜学会（历史曾因未过滤乱搜轨导致乱翻目录从 <code>11%</code> 恶化至 <code>28%</code>）。
+</li>
+</ul></li>
+<li><strong>用「总思考深度 + 覆盖率」替代「单步均值思考长度」过滤</strong>
+<ul>
+<li>早期按每步平均思考字数一刀切会误杀大量极高质量的 30–70 步深度工程轨迹（这些轨迹关键规划步思考深，中间机械读文件步思考简练）；改用 <strong><code>总思考字符数 ≥ 600</code> + 适度思考覆盖率</strong> 后，既剔除了水思考/空思考，又完整保留了最宝贵的深步数闭环轨。
+</li>
+</ul></li>
+<li><strong>三支柱无工具护盾与「目标协议头包裹」</strong>
+<ul>
+<li>纯代码退火极易把模型训出“工具强迫症”（简单问答也要调 <code>bash</code>/<code>read</code>）或导致长文阅读退化。
+</li>
+<li><strong>最佳实践</strong>：在退火包中配入 <code>15%–30%</code> 的洁净无工具护盾（涵盖：明确禁调工具的摘要指令、纯推理/问答、以及 12K–58K 长文多文档归因与忠实拒答），<strong>并统一使用原生目标框架 System Header 包裹</strong>，直接教模型在真实生产提示词下学会「不该调工具时坚决不调」。同时过滤时必须对<strong>剥离 System Header 后的完整历史全段</strong>扫描 <code>&lt;tool_call&gt;</code>（不能只看训练段），避免把半掩码的异构工具轨迹误混进无工具池。
+</li>
+</ul></li>
+<li><strong>垂直领域 PEFT 的四项倍增技巧（2.9B 中文语音实证）</strong>
+<ul>
+<li>100% 唯一零机械复制（用 8× 独立样本替代旧版 2×–4× 复制翻倍）；
+</li>
+<li>彻底打散模板化思考与高频套话开头（唯一 <code>&lt;think&gt;</code> 从 <code>38</code> 种扩至 <code>6,804</code> 种，Top-1 开头占比从 <code>13.3%</code> 降至 <code>1.98%</code>）；
+</li>
+<li>严格保证调工具前的 <code>&lt;think&gt;</code> <strong>零后见之明泄漏</strong>（不能在搜之前就剧透答案）；
+</li>
+<li>加入真实「查无结果诚实拒答 + 超时换词重试 + 多轮省略追问与输入噪声」桶，可将 2.9B 小模型在 OOD 盲测上的综合门禁从 <code>94.3%</code> 拉满至 <strong><code>100.0%</code>（140/140）</strong>。
+</li>
+</ul>
+</li>
+</ol>
+
+<h3 id="3-5-分布式训练工程-硬件调优与超参配方"><a class="anchor" href="#3-5-分布式训练工程-硬件调优与超参配方" aria-hidden="true">#</a>3.5 分布式训练工程、硬件调优与超参配方</h3>
+
+<figure class="diagram-card">
+<figcaption>图 2 · 60K 长上下文双机 16 卡分布式训练流水线</figcaption>
+<div class="svg-scroll">
+<svg viewBox="0 0 1060 155" width="100%" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="60K 长上下文分布式训练流水线">
+  <defs>
+    <marker id="arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)"/>
+    </marker>
+  </defs>
+  <line x1="194" y1="76" x2="218" y2="76" stroke="var(--accent)" stroke-width="2" marker-end="url(#arr2)"/>
+  <line x1="406" y1="76" x2="430" y2="76" stroke="var(--accent)" stroke-width="2" marker-end="url(#arr2)"/>
+  <line x1="634" y1="76" x2="658" y2="76" stroke="var(--accent)" stroke-width="2" marker-end="url(#arr2)"/>
+  <line x1="850" y1="76" x2="874" y2="76" stroke="var(--accent)" stroke-width="2" marker-end="url(#arr2)"/>
+
+  <rect x="8" y="22" width="186" height="108" rx="12" fill="var(--card-bg)" stroke="var(--border-strong)" stroke-width="1.5"/>
+  <text x="101" y="54" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--fg)">1. 精确分词 JSONL</text>
+  <text x="101" y="78" text-anchor="middle" font-size="11.5" fill="var(--fg-muted)">≤ 60.5K exact tokens</text>
+  <text x="101" y="98" text-anchor="middle" font-size="11.5" fill="var(--fg-muted)">0 拆词 · 100% EOS</text>
+
+  <rect x="224" y="22" width="182" height="108" rx="12" fill="var(--card-bg)" stroke="var(--border-strong)" stroke-width="1.5"/>
+  <text x="315" y="54" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--fg)">2. 128 行长度分桶</text>
+  <text x="315" y="78" text-anchor="middle" font-size="11.5" fill="var(--fg-muted)">桶内 + 桶间双混洗</text>
+  <text x="315" y="98" text-anchor="middle" font-size="11.5" fill="var(--fg-muted)">各卡偏差 &lt; 0.03%</text>
+
+  <rect x="436" y="22" width="198" height="108" rx="12" fill="var(--highlight-bg)" stroke="var(--accent)" stroke-width="1.8"/>
+  <text x="535" y="52" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--accent-strong)">3. 双机 16× MI250</text>
+  <text x="535" y="74" text-anchor="middle" font-size="11.5" fill="var(--fg)">chunk=1024, micro_bsz=4</text>
+  <text x="535" y="94" text-anchor="middle" font-size="11" fill="var(--fg-muted)">--gemm-mode auto</text>
+  <text x="535" y="112" text-anchor="middle" font-size="11" fill="var(--fg-muted)">--nora-fast-bf16</text>
+
+  <rect x="664" y="22" width="186" height="108" rx="12" fill="var(--card-bg)" stroke="var(--border-strong)" stroke-width="1.5"/>
+  <text x="757" y="54" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--fg)">4. 通信与缓存加速</text>
+  <text x="757" y="78" text-anchor="middle" font-size="11.5" fill="var(--fg-muted)">持久化 GEMM 调优缓存</text>
+  <text x="757" y="98" text-anchor="middle" font-size="11.5" fill="var(--fg-muted)">FP32 异步归约 (7–8%)</text>
+
+  <rect x="880" y="22" width="172" height="108" rx="12" fill="var(--card-bg)" stroke="var(--border-strong)" stroke-width="1.5"/>
+  <text x="966" y="54" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--fg)">5. 无损合并归档</text>
+  <text x="966" y="78" text-anchor="middle" font-size="11.5" fill="var(--fg-muted)">CPU FP32 累加回写</text>
+  <text x="966" y="98" text-anchor="middle" font-size="11.5" fill="var(--fg-muted)">BF16 + ZIP64 校验</text>
+</svg>
+</div>
+</figure>
+
+<div class="table-wrap"><table><thead><tr><th style="text-align:left">工程项</th><th style="text-align:left">推荐稳态配置</th><th style="text-align:left">实测收益与排坑依据</th></tr></thead><tbody><tr><td style="text-align:left"><strong>数据长度分桶</strong></td><td style="text-align:left">按 C++ 精确 token 数排序 → 截齐 <code>128</code> 整数倍 → <strong>128-row 分桶（桶内 + 桶间双混洗）</strong></td><td style="text-align:left">消除多卡 DP 序列长短木桶效应，16 卡各 rank token 偏差 <code>&lt; 0.03%</code>，吞吐直接提升 <strong><code>+7.2%</code></strong>（<code>26.7K → 28.6K–29.0K tok/s</code>），双机跨节点通信占比压低至 <strong><code>7.0%–8.4%</code></strong>。</td></tr><tr><td style="text-align:left"><strong>60K 长程显存与分块</strong></td><td style="text-align:left"><code>--ctx 61440 --chunk 1024 --micro-bsz 4</code>（16 卡 64GB VRAM）</td><td style="text-align:left">实测连续 <code>1,122 + 220</code> 步 <strong>0 OOM、峰值 61.9–62.5 GiB</strong>；历史上在 60K 上尝试 <code>--chunk 2048</code> 会触发底层库非法访存崩溃，务必保持 <code>chunk=1024</code>。</td></tr><tr><td style="text-align:left"><strong>GEMM 与算子加速</strong></td><td style="text-align:left">上游数值修复版引擎 + <code>--gemm-mode auto --nora-fast-bf16</code> + 持久化 <code>hipblasLtExt</code> 调优缓存</td><td style="text-align:left">相比默认 <code>bf16</code> 路径快 <code>1.3×–2.7×</code>；叠加新版 CDNA2 WKV7 反向快路径与预热缓存后，8 卡稳态再提速 <strong><code>+7.6%</code></strong>（<code>abs(Δloss) ≤ 1.4e-4</code>），双机 16 卡首步冷启动提速 <strong><code>+21.9%</code></strong>。</td></tr><tr><td style="text-align:left"><strong>多机同步精度</strong></td><td style="text-align:left"><strong><code>FP32 AllReduce</code> + 异步梯度归约</strong>（<code>--max-grad-norm 1.0</code>）</td><td style="text-align:left">在双机 16 卡下兼顾数值精度与通信隐藏；绝不为了微弱通信提速把多机梯度归约盲目降为 BF16 造成长训漂移。</td></tr><tr><td style="text-align:left"><strong>学习率与批大小</strong></td><td style="text-align:left"><strong>Stage-1</strong>：<code>batch=128</code>, <code>lr 3e-5 → 5e-6</code>, <code>warmup=50</code>, <code>1 ep</code><br><strong>Stage-2</strong>：<code>batch=64</code>, <code>lr 1.5e-5 → 2e-6</code>, <code>warmup=15</code>, <code>1 ep</code></td><td style="text-align:left">全程梯度范数平稳落在 <code>1.4–2.2</code>（max <code>&lt; 6</code>），平滑降损不破坏底座已有能力；13.3B 或微调阶段可适当进一步调温和 LR。</td></tr><tr><td style="text-align:left"><strong>微差异消融锁死</strong></td><td style="text-align:left">做细粒度数据/超参/PEFT 结构 A/B 对照时锁定种子、顺序、<code>chunk</code> 与 GEMM 模式</td><td style="text-align:left">数值诊断表明切换分块时自动 GEMM 路径的梯度相对差可达 <code>38%–51%</code>（固定 BF16 仅 <code>0.9%–1.4%</code>），大规模生产开 <code>auto</code> 提速，精细消融必须同配置锁死。</td></tr></tbody></table></div>
+
+<hr>
+
+<h2 id="4-已证伪做法与避坑红线总表"><a class="anchor" href="#4-已证伪做法与避坑红线总表" aria-hidden="true">#</a>4. 已证伪做法与避坑红线总表</h2>
+
+<div class="table-wrap"><table><thead><tr><th style="text-align:left">类别</th><th style="text-align:left">已证伪 / 踩坑做法</th><th style="text-align:left">实测后果与根因</th><th style="text-align:left">正确替代方案</th></tr></thead><tbody><tr><td style="text-align:left"><strong>范式误用</strong></td><td style="text-align:left">用 <code>State-Tuning</code> 做通用多步 Coding Agent</td><td style="text-align:left">1,890 次受控回放证伪，新边界题泛化掉至 <code>65%</code></td><td style="text-align:left">通用 Agent 统一用权重级 PEFT（NoRA），State 仅做窄任务</td></tr><tr><td style="text-align:left"><strong>优化器误配</strong></td><td style="text-align:left"><code>NoRA (r64)</code> 配 <code>Muon</code> 优化器</td><td style="text-align:left">低秩矩阵奇异谱被压平、噪声放大，实测大幅掉分</td><td style="text-align:left">NoRA 永久锁死 <code>Adam</code></td></tr><tr><td style="text-align:left"><strong>控制器设计</strong></td><td style="text-align:left">多角色拆分控制器 / <code>Hashline</code> / 裸行号 <code>start_line</code> 编辑</td><td style="text-align:left">多角色一度 <code>0/120</code>；Hashline 命中 <code>0/16</code>；裸行号 75%–88% 报错因算偏行号</td><td style="text-align:left">单模型单循环 + 原生文本块 <code>edits: [{oldText, newText}]</code></td></tr><tr><td style="text-align:left"><strong>EOS 漏标</strong></td><td style="text-align:left">未给每段助手回复标 <code>end_target: 0</code>，或末尾 <code>.</code> 紧贴 <code>&lt;EOD&gt;</code></td><td style="text-align:left">模型不会停机、每轮写爆上限；<code>.</code> 与 <code>&lt;</code> 黏连导致词元错乱</td><td style="text-align:left">100% <code>eos-target-v2</code> + 末段强制 <code>\n\n</code> 后接 <code>&lt;EOD&gt;</code></td></tr><tr><td style="text-align:left"><strong>分词与空格</strong></td><td style="text-align:left"><code>Assistant: &lt;think </code> 多尾随空格；在 <code>.</code>/<code>&lt;/think&gt;</code> 间硬切 segment</td><td style="text-align:left">破坏前缀树边界与 <code>[5364]</code>/<code>[5439]</code> 合并词元，引发掉分与语言串台</td><td style="text-align:left">零尾随空格 + 整串编码校验 <code>concat(encode(seg_i)) == encode(full)</code></td></tr><tr><td style="text-align:left"><strong>数据毒点</strong></td><td style="text-align:left">混入高空思考（93.9% 空 <code>&lt;think&gt;</code>）、低监督比（13%）、无终轮断尾、评测日志污染</td><td style="text-align:left">旧 <code>Stage-1e</code> 全面退化不得不废弃；断尾数据让 <code>Answer</code> 分压低 34%</td><td style="text-align:left">零污染三层闸门 + 100% 终轮闭环 + 过滤空/水思考与推诿收尾</td></tr><tr><td style="text-align:left"><strong>盲目改写与去重</strong></td><td style="text-align:left">强把 <code>start_line</code> 改写成 <code>oldText</code>；仅按前 240 字符去重</td><td style="text-align:left">制造思考-动作脱节；误杀大量同前缀不同任务的优质 SWE 轨</td><td style="text-align:left">仅无损映射单点 <code>old_string</code>；按完整规范化首轮+全轨哈希去重</td></tr><tr><td style="text-align:left"><strong>退火失衡</strong></td><td style="text-align:left">Stage-2 过度塞满 30K–60K 重轨且缺失 SQL/短修复；跑过多 Epoch（≥1.5–2 ep）</td><td style="text-align:left">步数膨胀 <code>+35%</code> 撞满 30 步上限、SQL 轴回撤 <code>-4.2 pp</code>、完整停机率下降</td><td style="text-align:left">控制 Stage-2 <code>p50 ≈ 15K–20K</code>、显式保留各能力轴配额、锁死 <code>1.0 epoch</code></td></tr><tr><td style="text-align:left"><strong>数据不平衡</strong></td><td style="text-align:left">盲目引入能力断层过大的教师超长整轨，或机械复制翻倍小数据集</td><td style="text-align:left">早期实测小模型只学会格式、模仿长推理反把自己绕死；机械复制诱发背题与套话复读</td><td style="text-align:left">选用同框架难度匹配的高闭环轨迹，坚持 100% 唯一去复制</td></tr><tr><td style="text-align:left"><strong>工程隐患</strong></td><td style="text-align:left"><code>60K</code> 下强开 <code>chunk=2048</code>；未分桶直接多机跑；跨轮历史喂回 <code>&lt;EOD&gt;</code></td><td style="text-align:left">触发底层库非法访存崩溃；多卡木桶效应掉吞吐；喂回 <code>&lt;EOD&gt;</code> 导致每轮失忆</td><td style="text-align:left"><code>chunk=1024, micro_bsz=4</code> + 128 行分桶 + 严格剥离历史 <code>&lt;EOD&gt;</code></td></tr></tbody></table></div>
+
+<hr>
+
+<h2 id="5-当前标准-nora-的深水区问题与下一阶段-peft-计划"><a class="anchor" href="#5-当前标准-nora-的深水区问题与下一阶段-peft-计划" aria-hidden="true">#</a>5. 当前标准 NoRA 的深水区问题与下一阶段 PEFT 计划</h2>
+
+<p>在把数据纯度、协议对齐、长度分桶与两段课程都打磨到较高水准之后，我们对真实训练检查点（<code>master</code>、<code>adam_m/v</code>、SVD 谱）、训练引擎源码以及全参底座升级（<code>G1m → G1n</code>）进行了联合白盒诊断，定位出当前标准 NoRA 在 RWKV-7 长轨迹 Agent 上的<strong>三大底层瓶颈</strong>。</p>
+
+<h3 id="5-1-白盒诊断定位的三大-nora-瓶颈"><a class="anchor" href="#5-1-白盒诊断定位的三大-nora-瓶颈" aria-hidden="true">#</a>5.1 白盒诊断定位的三大 NoRA 瓶颈</h3>
+
+<h4 id="瓶颈-1-nora-init-单学习率-adam-bf16-前向导致矩阵-a-近乎僵死"><a class="anchor" href="#瓶颈-1-nora-init-单学习率-adam-bf16-前向导致矩阵-a-近乎僵死" aria-hidden="true">#</a>瓶颈 1：<code>NoRA-init</code> + 单学习率 Adam + BF16 前向导致矩阵 <code>A</code> 近乎僵死</h4>
+
+<p>实测 <code>G1n Stage-1</code>（跨 800 步 / 2.1B tokens）与 <code>G1n Stage-2</code>（跨 150 步 / 300M tokens）真实检查点发现：</p>
+
+<div class="table-wrap"><table><thead><tr><th style="text-align:left">训练段</th><th style="text-align:left">目标投影</th><th style="text-align:right"><code>RMS(A)</code> vs <code>RMS(B)</code></th><th style="text-align:right">梯度比 <code>gB / gA</code></th><th style="text-align:right"><code>A</code> 相对位移 <code>‖ΔA‖/‖A‖</code></th><th style="text-align:right"><code>B</code> 相对位移 <code>‖ΔB‖/‖B‖</code></th><th style="text-align:right"><code>ΔW</code> 能量停留在初始随机 <code>A</code> 子空间占比</th><th style="text-align:right"><code>A</code> 在 BF16 前向中 0 bit 变化占比</th></tr></thead><tbody><tr><td style="text-align:left"><strong>Stage-1</strong> (<code>step 200→1000</code>)</td><td style="text-align:left"><code>att.key</code></td><td style="text-align:right"><code>0.1250</code> vs <code>0.00058</code></td><td style="text-align:right"><strong><code>202×</code></strong></td><td style="text-align:right"><code>0.614%</code></td><td style="text-align:right"><code>122.0%</code></td><td style="text-align:right"><strong><code>99.983%</code></strong></td><td style="text-align:right"><code>30.9%</code></td></tr><tr><td style="text-align:left"><strong>Stage-1</strong> (<code>step 200→1000</code>)</td><td style="text-align:left"><code>ffn.value</code></td><td style="text-align:right"><code>0.1250</code> vs <code>0.00039</code></td><td style="text-align:right"><strong><code>690×</code></strong></td><td style="text-align:right"><code>0.486%</code></td><td style="text-align:right"><code>122.9%</code></td><td style="text-align:right"><strong><code>99.996%</code></strong></td><td style="text-align:right"><code>39.5%</code></td></tr><tr><td style="text-align:left"><strong>Stage-2</strong> (<code>step 50→200</code>)</td><td style="text-align:left"><code>att.key</code></td><td style="text-align:right"><code>0.1250</code> vs <code>0.00009</code></td><td style="text-align:right"><strong><code>1,226×</code></strong></td><td style="text-align:right"><code>0.125%</code></td><td style="text-align:right"><code>93.7%</code></td><td style="text-align:right"><strong><code>99.998%</code></strong></td><td style="text-align:right"><strong><code>69.3%</code></strong></td></tr><tr><td style="text-align:left"><strong>Stage-2</strong> (<code>step 50→200</code>)</td><td style="text-align:left"><code>att.output</code></td><td style="text-align:right"><code>0.1250</code> vs <code>0.00006</code></td><td style="text-align:right"><strong><code>3,366×</code></strong></td><td style="text-align:right"><code>0.198%</code></td><td style="text-align:right"><code>96.2%</code></td><td style="text-align:right"><strong><code>99.996%</code></strong></td><td style="text-align:right"><strong><code>61.3%</code></strong></td></tr><tr><td style="text-align:left"><strong>Stage-2</strong> (<code>step 50→200</code>)</td><td style="text-align:left"><code>ffn.value</code></td><td style="text-align:right"><code>0.1250</code> vs <code>0.00007</code></td><td style="text-align:right"><strong><code>3,916×</code></strong></td><td style="text-align:right"><code>0.108%</code></td><td style="text-align:right"><code>95.3%</code></td><td style="text-align:right"><strong><code>99.999%</code></strong></td><td style="text-align:right"><strong><code>75.6%</code></strong></td></tr></tbody></table></div>
+
+<ul>
+<li><strong>数学根因</strong>：<code>NoRA-init</code> 将 <code>A</code> 每列归一化到单位 L2 范数 <code>1.0</code>，使 <code>RMS(A) = 1/√r = 0.125</code>（比标准 Kaiming 初始化大 <code>14×–28×</code>），在 <code>scale=1</code> 下迫使训练采用极低学习率（<code>1.5e-5 ~ 3e-5</code>）。这同时触发了三重锁死：① <code>A</code> 相对位移极小、子空间重合度高达 <code>99.97%–100.00%</code>；② Stage-2 中 <code>95%–99.7%</code> 的 <code>A</code> 梯度掉进 <code>√v &lt; 1e-7</code>，被 Adam 默认 <code>ε = 1e-8</code> 明显压制；③ <code>|A| ≈ 0.125</code> 处 1 个 BF16 ULP 约为 <code>9.77e-4</code>，导致短中期训练中半数以上 <code>A</code> 权重在 BF16 前向中完全不翻位。
+</li>
+<li><strong>直接后果</strong>：实际训练退化成了<strong>固定 64 维随机子空间投影</strong>（仅覆盖 <code>att</code> 输入空间的 <code>1.56%</code> 和 <code>ffn.value</code> 输入空间的 <code>0.39%</code>），无法学习面向 Agent 任务的最优输入子空间。
+</li>
+</ul>
+
+<h4 id="瓶颈-2-大规模开智下的-r-64-秩饥饿与权重过度扰动"><a class="anchor" href="#瓶颈-2-大规模开智下的-r-64-秩饥饿与权重过度扰动" aria-hidden="true">#</a>瓶颈 2：大规模开智下的 <code>r=64</code> 秩饥饿与权重过度扰动</h4>
+
+<p>将 <code>G1m → G1n</code> 真实全参升级的 SVD 谱与我们的 <code>NoRA r=64</code> Stage-1 对比（以中层 <code>L15</code> 为例）：</p>
+
+<ul>
+<li><strong>全参升级</strong>：权重相对改动仅 <strong><code>3.5%–4.2%</code></strong>，均匀分布在 <strong><code>1,670–3,420</code></strong> 个有效奇异方向上（前 64 维仅占全参变化能量的 <strong><code>4.4%–8.4%</code></strong>）；
+</li>
+<li><strong>NoRA <code>r=64</code> Stage-1（3B–6.45B tokens）</strong>：由于被锁在 64 维随机子空间内，有效秩迅速饱和（<code>Ent_r = 58.8–59.4 / 64</code>，饱和率 <code>93%</code>），被迫把 <code>‖ΔW‖/‖W‖</code> 推高至 <strong><code>10.0%–17.6%</code></strong>（全参扰动的 <code>3×–4.5×</code>），容易在长训或二段退火时诱发领域跷跷板与步数/复读漂移。
+</li>
+</ul>
+
+<h4 id="瓶颈-3-rwkv-7-原生记忆控制与动态门控参数全冻结"><a class="anchor" href="#瓶颈-3-rwkv-7-原生记忆控制与动态门控参数全冻结" aria-hidden="true">#</a>瓶颈 3：RWKV-7 原生记忆控制与动态门控参数全冻结</h4>
+
+<p>经引擎源码与权重元数据核查，当前标准 NoRA（及主流默认 PEFT 实现）<strong>仅对每层 6 个大线性投影矩阵施加低秩更新</strong>，而 RWKV-7 TimeMix 中直接支配状态衰减、写入与擦除动力学的全部原生控制参数均保持冻结：</p>
+
+<div class="table-wrap"><table><thead><tr><th style="text-align:left">冻结参数组</th><th style="text-align:right">参数量（7.2B）</th><th style="text-align:left">在 RWKV-7 中的物理作用</th><th style="text-align:right">全参升级（<code>G1m→G1n</code>）实测相对变化</th></tr></thead><tbody><tr><td style="text-align:left"><strong><code>w0</code></strong></td><td style="text-align:right"><code>0.13M</code></td><td style="text-align:left">时间衰减基线偏置（控制循环状态默认遗忘速率与记忆半衰期）</td><td style="text-align:right"><code>0.001%</code></td></tr><tr><td style="text-align:left"><strong><code>a0</code></strong></td><td style="text-align:right"><code>0.13M</code></td><td style="text-align:left">在上下文学习率基线偏置（控制新信息写入并覆写旧状态的强度）</td><td style="text-align:right"><strong><code>0.399%</code></strong></td></tr><tr><td style="text-align:left"><strong><code>k_k</code> / <code>k_a</code></strong></td><td style="text-align:right"><code>0.26M</code></td><td style="text-align:left">状态擦除键归一化缩放 / 写入键动态调制系数（控制旧记忆定向擦除与动态替换）</td><td style="text-align:right"><code>0.046%</code> / <code>0.044%</code></td></tr><tr><td style="text-align:left"><strong><code>r_k</code></strong></td><td style="text-align:right"><code>0.13M</code></td><td style="text-align:left">当前步直通奖励权重（平衡当前步直通项与历史隐状态读出）</td><td style="text-align:right"><strong><code>0.591%</code></strong></td></tr><tr><td style="text-align:left"><strong>Token-Shift 混合向量 <code>x_*</code></strong></td><td style="text-align:right"><code>0.92M</code></td><td style="text-align:left">控制相邻步特征混合比例（<code>x_r/x_w/x_k/x_v/x_a/x_g</code> 及 <code>ffn.x_k</code>）</td><td style="text-align:right"><strong><code>0.17% – 0.55%</code></strong></td></tr><tr><td style="text-align:left"><strong>动态记忆门控矩阵 <code>w1/w2, a1/a2, v1/v2, g1/g2</code></strong></td><td style="text-align:right"><code>218.1M</code>（3.0%）</td><td style="text-align:left">输入条件动态衰减、动态写入率、值残差门控与输出门控（原生低秩矩阵）</td><td style="text-align:right"><strong><code>0.32% – 0.72%</code></strong>（<code>g1 0.72%</code>, <code>a2 0.62%</code>, <code>a1 0.59%</code>, <code>v2 0.58%</code>, <code>w1 0.50%</code>）</td></tr></tbody></table></div>
+
+<p>这与前文实测高度呼应：即便两段均喂足 60K 长上下文，<strong>长上下文规格轴仍停留在 <code>~11%</code>、3–4 轮长程任务明显落后单轮</strong>，且底层探测已确认长程细节丢失源于相似代码块对固定隐状态的覆写与遗忘动力学瓶颈，而非半精度数值舍入。</p>
+
+<h3 id="5-2-我们接下来的三项深度-peft-研究与工程落地计划"><a class="anchor" href="#5-2-我们接下来的三项深度-peft-研究与工程落地计划" aria-hidden="true">#</a>5.2 我们接下来的三项深度 PEFT 研究与工程落地计划</h3>
+
+<p>针对上述诊断，我们接下来将围绕 RWKV-7 架构特性按优先级推进三步受控改造与实验：</p>
+
+<ol>
+<li><strong>第一步（修复 <code>A</code> 僵死）：落地「缩范数 NoRA」与 <code>A/B</code> 非对称学习率对照</strong>
+<ul>
+<li>保持 NoRA <strong>每列等范数</strong>的核心优势，将初始化列范数从 <code>1.0</code> 缩放至 <code>√(r / d_in)</code>（即 <code>RMS(A) = 1/√d_in</code>）并同步放大基础学习率（或对 <code>A/B</code> 采用非对称学习率 <code>lr_A ≫ lr_B</code> + 调低 <code>Adam ε</code> 至 <code>1e-10</code>）。
+</li>
+<li>预期在不破坏第一步 <code>ΔW = B @ A</code> 稳定性的前提下，将 <code>A</code> 的相对旋转速度提升数十倍、把 <code>gB/gA</code> 失衡与 BF16 ULP 量化死区同步消除，让 <code>r=64</code> 真正学会任务最优输入子空间。
+</li>
+</ul></li>
+<li><strong>第二步（开放轻量记忆控制参数）：实现 <code>NoRA + w0/a0/k_k/k_a/r_k</code>（及可选 <code>x_*</code>）联合微调</strong>
+<ul>
+<li>在 <code>7.2B</code>（32 层 × 4096 维）上，<code>w0/a0/k_k/k_a/r_k</code> 整模仅新增 <strong><code>0.66M</code> 可训练参数（BF16 约 <code>1.25 MiB</code>，不到 <code>r=64</code> NoRA 的 <code>0.5%</code>）</strong>；且训练引擎反向传播已算出全部对应中间梯度，扩展实现零额外激活显存、零额外 GEMM，推理侧无损合并回基座即零部署开销。
+</li>
+<li>在同数据集、同长度分桶、同随机种子与固定 GEMM 精度下，严格对比标准 NoRA 与联合微调在 <strong>16K–60K 长上下文检索、2–4 轮多轮任务、错误恢复率与工具死循环率</strong> 上的真实变化，并为控制参数配置独立学习率与梯度裁剪以保护通用语言底座。
+</li>
+</ul></li>
+<li><strong>第三步（向动态记忆门控与更高有效秩纵深扩展）</strong>
+<ul>
+<li>结合前两步消融结果，进一步探索联合微调 RWKV-7 原生动态记忆门控矩阵（<code>w1/w2, a1/a2, v1/v2</code> 总计仅 <code>92M</code> 参数，比 <code>r=64</code> NoRA 适配器更轻，可直接全量更新；以及 <code>g1/g2</code> 与词表头尾层），并在 Stage-1 大规模开智阶段验证更高有效秩与多阶段衔接策略，逐步沉淀一套面向长程 Agent 的 RWKV-7 专属深度 PEFT 方案。
+</li>
+</ul>
+</li>
+</ol>
+
+<hr>
+
+<h2 id="6-标准-peft-监督微调推荐配方与开训前-8-项硬门禁"><a class="anchor" href="#6-标准-peft-监督微调推荐配方与开训前-8-项硬门禁" aria-hidden="true">#</a>6. 标准 PEFT 监督微调推荐配方与开训前 8 项硬门禁</h2>
+
+<p>在新的联合记忆控制 PEFT 方案完成验证前，面向 <code>7.2B</code> 迭代或 <code>13.3B</code> 底座的现行生产级监督微调，建议直接沿用以下经最新实测校准后的两段式标准配方：</p>
+
+<h3 id="6-1-stage-1-零污染多插件长上下文开智-目标-5b-6b-exact-tokens"><a class="anchor" href="#6-1-stage-1-零污染多插件长上下文开智-目标-5b-6b-exact-tokens" aria-hidden="true">#</a>6.1 Stage-1：零污染多插件长上下文开智（目标 <code>5B–6B</code> exact tokens）</h3>
+
+<ul>
+<li><strong>配置</strong>：<code>NoRA r=64, α=64, targets=all</code>，<code>Adam</code>，<code>ctx=61440</code>, <code>chunk=1024</code>, <code>micro_bsz=4</code>, <code>batch=128</code>, <code>lr 3e-5 → 5e-6</code>（13.3B 可降至 <code>2e-5 → 3e-6</code>），<code>warmup=50</code>，<code>max_grad_norm=1.0</code>，<code>1.0 epoch</code>。
+</li>
+<li><strong>数据配比（补齐 3B 纯净包的广度短板、吸收 6.45B 包的中短程优势）</strong>：
+<ul>
+<li><strong>长度分布</strong>：<code>≤16K</code> 占 <strong><code>30%–35%</code></strong>、<code>16K–32K</code> 占 <strong><code>35%–40%</code></strong>、<code>32K–60K</code> 占 <strong><code>25%–35%</code></strong>；
+</li>
+<li><strong>协议构成</strong>：多插件原生混合（含 ≥15% 原生 Pi 1.5.0 闭环核心 + 多框架 SWE/终端/SQL/脚本 + <code>7%–10%</code> 零污染三支柱无工具护盾），严格剔除废弃行号编辑与评测污染；
+</li>
+<li><strong>领域保底</strong>：按<strong>监督 token</strong> 而非行数计配额，显式保障 <strong>数据与 SQL、短平快代码修复、代码重构、终端部署</strong> 充足覆盖。
+</li>
+</ul></li>
+<li><strong>收尾</strong>：CPU FP32 累加无损合并为 BF16 权重（ZIP64）。
+</li>
+</ul>
+
+<h3 id="6-2-stage-2-均衡高纯度目标协议退火-目标-300m-450m-exact-tokens"><a class="anchor" href="#6-2-stage-2-均衡高纯度目标协议退火-目标-300m-450m-exact-tokens" aria-hidden="true">#</a>6.2 Stage-2：均衡高纯度目标协议退火（目标 <code>300M–450M</code> exact tokens）</h3>
+
+<ul>
+<li><strong>配置</strong>：基于 Stage-1 合并权重，新开 <code>NoRA r=64, α=64, targets=all</code>，<code>Adam</code>，<code>batch=64</code>, <code>lr 1.5e-5 → 2e-6</code>, <code>warmup=15</code>, <code>1.0 epoch</code>。
+</li>
+<li><strong>数据配比（针对最新步数膨胀与 SQL 回撤诊断升级）</strong>：
+<ul>
+<li><strong>100% 规范原生 Pi 1.5.0 协议</strong>（零异构头、零废弃行号键、100% 改后必验闭环、0 推诿收尾、失败 <code>edit</code> 轮一律 <code>train=false</code> 保留恢复链）；
+</li>
+<li><strong>长度与步数平衡</strong>：控制在 <strong><code>p50 ≈ 15K–20K</code></strong>——其中 <strong><code>35%–40%</code> 为简洁高效短平快闭环轨</strong>（教会模型果断收口、防撞 30 步上限），<strong><code>40%–45%</code> 为 16K–60K 跨文件排错/重构/多轮长轨</strong>，<strong><code>15%–20%</code> 为 Pi 头包裹的纯净无工具与长文规格护盾</strong>；
+</li>
+<li><strong>垂类锚点</strong>：显式补齐 <strong>SQL / 数据库 / 数据处理脚本</strong> 与 <strong>短代码修复</strong> 的原生协议闭环样本；中文保持 <code>35%–40%</code>，多轮（2–4 轮）保持 <code>15%–25%</code>。
+</li>
+</ul>
+</li>
+</ul>
+
+<h3 id="6-3-开训前-8-项自动化硬门禁-任一不为-0-禁止上卡"><a class="anchor" href="#6-3-开训前-8-项自动化硬门禁-任一不为-0-禁止上卡" aria-hidden="true">#</a>6.3 开训前 8 项自动化硬门禁（任一不为 0 禁止上卡）</h3>
+
+<ol>
+<li><strong>顶层 Schema 校验</strong>：<code>100%</code> 仅含 <code>{&quot;segments&quot;: [...]}</code> 单键，内部字段严格处于白名单内；
+</li>
+<li><strong>停机监督校验</strong>：所有有效 <code>train: true</code> 助手段均含 <code>end_target: 0</code> 且紧跟 <code>train: false</code> 段，末段必为 <code>\n\n</code> + <code>&lt;EOD&gt;</code>；
+</li>
+<li><strong>分词逐段等价校验</strong>：<code>concat(encode(seg_i)) == encode(full)</code>，<code>0</code> 处 <code>[5364]</code>/<code>[5439]</code>/<code>&lt;EOD&gt;</code> 边界撕裂，<code>max_tokens ≤ ctx - 512</code>；
+</li>
+<li><strong>协议与清洗校验</strong>：<code>0</code> 脏标签、<code>0</code> 未闭合 <code>&lt;think&gt;</code>/<code>&lt;tool_call&gt;</code>、<code>0</code> 非法 JSON、<code>0</code> 废弃 <code>start_line/start_text</code>、<code>0</code> 失败编辑未掩码、<code>0</code> 推诿测试收尾；
+</li>
+<li><strong>评测零泄漏校验</strong>：任务 ID、规范化完整首轮 Prompt、评测关键词三重碰撞均为 <code>0</code>；
+</li>
+<li><strong>长度分桶校验</strong>：按精确 token 长度 128 行分桶并完成桶内/桶间混洗，总行数严格为全局 <code>batch_size</code> 整数倍；
+</li>
+<li><strong>引擎与环境校验</strong>：多机二进制与预热 GEMM 缓存校验一致，<code>chunk=1024, micro_bsz=4</code>，FP32 异步 AllReduce 开启；
+</li>
+<li><strong>评测对比规范</strong>：所有前后对比必须同精度（BF16 与量化不混榜）、同采样参数、同评测集全量/配对汇报，且同时观测总分、分轴拆解、编辑报错率、循环率、格式中止与步数分布。
+</li>
+</ol>
+
+      <footer>
+        <span>RWKV-7 Agent PEFT 工程实践笔记 · 2026-12-17</span>
+        <span><a href="https://github.com/w1c2j3/rwkv7-agent-peft-notes" target="_blank" rel="noopener">GitHub Repository</a> · <a href="#">回到顶部 ↑</a></span>
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const btn = document.getElementById("theme-toggle");
+      const saved = localStorage.getItem("theme");
+      const preferDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      const apply = t => {
+        root.setAttribute("data-theme", t);
+        btn.textContent = t === "dark" ? "切换浅色" : "切换深色";
+      };
+      apply(saved || (preferDark ? "dark" : "light"));
+      btn.addEventListener("click", () => {
+        const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        localStorage.setItem("theme", next);
+        apply(next);
+      });
+
+      const links = Array.from(document.querySelectorAll("#toc-desktop a"));
+      const headings = links.map(a => document.getElementById(a.getAttribute("href").slice(1))).filter(Boolean);
+      const obs = new IntersectionObserver(entries => {
+        for (const e of entries) {
+          if (e.isIntersecting) {
+            links.forEach(a => a.classList.toggle("active", a.getAttribute("href") === "#" + e.target.id));
+          }
+        }
+      }, { rootMargin: "-76px 0px -70% 0px", threshold: 0 });
+      headings.forEach(h => obs.observe(h));
+    })();
+  </script>
+</body>
+</html>
